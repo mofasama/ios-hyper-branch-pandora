@@ -1,0 +1,2 @@
+SOURCE: live device tree of the Xiaomi 17 Pro (pandora), /sys/firmware/fdt under HyperOS 4
+(OS4.0.10.0.XBLCNXM); pulled by tools/ios-hyper/phone/pull-phone.sh

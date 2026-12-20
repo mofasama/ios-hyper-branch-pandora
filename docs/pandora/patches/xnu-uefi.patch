@@ -1,0 +1,1242 @@
+diff --git a/arch/arm64/boot/dts/pandora/._board.dts b/arch/arm64/boot/dts/pandora/._board.dts
+new file mode 100644
+index 0000000..527d9ef
+Binary files /dev/null and b/arch/arm64/boot/dts/pandora/._board.dts differ
+diff --git a/arch/arm64/boot/dts/pandora/board.dts b/arch/arm64/boot/dts/pandora/board.dts
+new file mode 100644
+index 0000000..e6a28af
+--- /dev/null
++++ b/arch/arm64/boot/dts/pandora/board.dts
+@@ -0,0 +1,61 @@
++/dts-v1/;
++
++// pandora. Started by tools/boards.py new; the values below are from the live tree of the phone
++// (opencore dump / pandora.dts and the earlier iOS 16.7.16 port of the same phone).
++// Every value here is to be checked against the device before it is relied on (Documentation/porting.md).
++/ {
++	name = "pandora";                       // what the loader puts in /chosen/darwin-board
++	description = "Xiaomi 17 Pro (pandora)";
++	soc = "sm8850";
++
++	// (2026-12-17) First features for this board: the Synaptics S3910P touch driver was written for
++	// the sibling Xiaomi 17 Pro Max and hard-codes exactly this phone's SPI bus/GPIOs (see synaptics.c
++	// header: spi@1a80000, reset 66, avdd 117, int 158, touch_avdd_vreg).  buttons-pmic uses the
++	// buttons { } data below; the buttons boot argument enables them.
++	features = "cpufreq-scmi", "display-scan";
++
++	backlight {
++		type = "dcs";
++		panel-mode = "command";
++		min = <7>;
++		max = <0x3fff>;
++		restore = <916>;
++		bytes = <2>;
++		byte-order = "msb-first";
++	};
++
++
++	rtc {
++		peripheral = <0x061>;
++		name = "the PMK8850's RTC";
++	};
++
++	mic {
++		codec-reset = <161>;
++	};
++
++	// The port's own partition, cut from the end of Android's userdata (tools/userdata-carve.py):
++	// the system image at its start, the kernel's data part from write-first on (ufs_write=1).
++	// The final GPT uses the fixed unique GUID below (DARWIN_UNIQUE); keep this and
++	// firmware/pandora/darwin.json in step with it.
++
++	storage {
++		type-guid = "7c3457ef-0000-11aa-aa11-00306543ecac";
++		unique-guid = "17be25c9-336f-4a36-910e-05f1804d1951";
++		first-lba = <111850496>;
++		last-lba = <128627706>;
++		write-first = <2042368>;
++	};
++
++	loader {
++		fb-base = <0xFC800000>;         // the phone's splash framebuffer (data-a-live: 0xfc800000, 0x2b00000)
++	};
++
++	// (2026-12-16) Mu-Silicium, ported from the Xiaomi 17 Pro Max (popsicle) package: same SM8850
++	// memory layout, FD place and XNU payload region. The UEFI build is in firmware/pandora/uefi/.
++	uefi {
++		fd-base = <0xC6900000>;
++		fd-size = <0x300000>;
++		header-version = <4>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/pandora/soc.dtsi b/arch/arm64/boot/dts/pandora/soc.dtsi
+new file mode 100644
+index 0000000..6b43c52
+--- /dev/null
++++ b/arch/arm64/boot/dts/pandora/soc.dtsi
+@@ -0,0 +1,112 @@
++/dts-v1/;
++
++// sm8850. Started by tools/boards.py new from popsicle.dts.
++// What every board with this SoC shares: where its blocks are (Documentation/porting.md).
++/ {
++	name = "sm8850";
++	description = "sm8850";
++
++	// The clocks the display block's registers need before they can be read: for a "dcs" backlight and
++	// the feature "display-scan". The addresses are in the tree; the offsets are not -- they are in Linux's
++	// clock drivers for the SoC (gcc-CODENAME.c, dispcc-CODENAME.c).
++	clocks {
++		gcc = <0x00100000>;             // clock-controller@100000 (qcom,CODENAME-gcc); the only key of this section
++		                                // that the part drivers need
++		gcc-disp-ahb-cbcr = <0x27004>;  // GCC_DISP_AHB_CLK (gcc-kaanapali.c keeps it on: its critical list)
++		dispcc = <0x09ba2000>;          // clock-controller@af00000 (qcom,CODENAME-dispcc)
++		dispcc-mdss-gdscr = <0x9000>;   // disp_cc_mdss_core_gdsc (dispcc-kaanapali.c)
++		dispcc-mdss-ahb-cbcr = <0x80c4>; // disp_cc_mdss_ahb_clk (dispcc-kaanapali.c; our 16.5 hakios.dsi.c)
++	};
++
++	display {
++		dsi0 = <0x09ac0000>;            // the first DSI controller (cell-index 0), reg "dsi_ctrl"
++		intf1 = <0x0998f000>;           // optional, for "display-scan": the same node's reg "mdp_intf_base"
++	};
++
++	// The SoC's own pins (TLMM), for the part drivers that drive them: the touch controllers', the speaker
++	// amplifier's, the haptic motor's, the cameras'.
++	pins {
++		tlmm = <0x0f100000>;            /* (2026-11-22) as the 16.5 port's Bluetooth driver (TLMM_PHYS): the tree's pinctrl@f000000 + 0x100000 */            // where GPIO 0's registers are; GPIO n's are 0x1000 n further. The pin
++		                                // controller's node (qcom,CODENAME-pinctrl): in Linux's trees its reg; in
++		                                // the vendor's, whose reg is the whole 16 MiB block, 0x100000 above it
++	};
++
++	// The PMIC arbiter (qcom,spmi-pmic-arb), by its reg-names: for the features "buttons-pmic",
++	// "torch-pm8350c" and "camera-sm7325".
++	spmi {
++		core = <0x0c400000>;            // "core"
++		// (2026-11-22) arbiter version 8 (0x80000001 on the phone): the tables the iOS 16.5 port's buttons driver
++		// read for weeks -- map 0x0c403000, owners 0x0c42a000 (the tree's bus-0 node is 0x0c426000)
++		channel-map = <0x0c403000>;
++		cnfg = <0x0c42a000>;
++		observer = <0x0c4c0000>;        // "obsrvr": reads
++		ee = <0>;                       // qcom,ee; optional, 0 if left out
++		channels = <0x0c900000>;        // "chnls": writes; optional, needed only by the drivers that write to a PMIC
++	};
++
++	// The SMMU between the SoC's devices and memory, for the part drivers that give a device its addresses
++	// (the speakers' audio path, the cameras, Wi-Fi). The GPU's own is in adreno { }.
++	smmu {
++		apps = <0x15000000>;            // apps_smmu (the vendor's apps-smmu@15000000; Linux's iommu@15000000)
++		camera-stream = <0x1c00 0x0>;   // for "camera-sm7325": the IFEs' (the iommus of msm_cam_smmu_ife)
++		audio-stream = <0x1001 0x80>;   // for "speaker-aw88261": the stream the audio DSP reads our samples on,
++		                                // ID and mask: the iommus of qcom,msm-audio-ion
++	};
++
++	// Temperature, for a board's thermal { }.
++	thermal {
++		tsens = <0x0c229000 0x0c22a000 0x0c22b000 0x0c22c000 0x0c22d000 0x0c22e000 0x0c22f000>; // the TSENS controllers (at most eight), reg "tsens_tm_physical"
++	};
++
++	// The low-power audio subsystem's blocks on the microphones' path, for the feature "mic-wcd938x". From the
++	// SoC's -audio.dtsi (the vendor's). tools/boards.py new finds the addresses and leaves the section commented
++	// out, with the SoundWire pins to fill in.
++	// lpass {
++		// tx-macro = <0x...>;          // TO FILL IN: tx-macro@3220000 (qcom,tx-macro): the codec macro of the capture side
++		// va-macro = <0x...>;          // TO FILL IN: va-macro@3370000 (qcom,va-macro)
++		// tx-swr = <0x...>;            // TO FILL IN: the SoundWire master under the TX macro (qcom,swr-mstr): its reg
++		// tx-swr-hctl = <0x...>;       // TO FILL IN: ... and its hardware control register, its qcom,swrm-hctl-reg
++		// lpi = <0x07760000>;          // the subsystem's own pins: lpi_pinctrl@33c0000 (qcom,lpi-pinctrl)
++		// lpi-slew = <0x07760000>;     // ... and that node's qcom,slew-reg
++		// swr-tx-pins = <0x...>;       // TO FILL IN: the TX SoundWire master's pins among them, its clock first, then its data
++		// swr-tx-slew = <0x...>;       // TO FILL IN: each pin's field in that slew register (the vendor's pinctrl-lpi.c)
++	// };
++
++	// (gpu-perf 2026-11-24) The cores' speeds are the firmware's: SCMI's performance protocol (0x13) is on the PDP's
++	// channel, as Android's tree has it (~/port/work/dt/popsicle.dts qcom,pdp-scmi: mboxes <pdp0 0, pdp0 1>, shmem
++	// <scmi-shmem@100 (tx), @0 (rx)> of pdp-sram@81f08000) and mainline's kaanapali.dtsi (scmi: pdp0_mbox, pdp_tx at
++	// 0x81f08100, 0x80 bytes). The doorbell: qcom-cpucp-mbox.c, the tx block (reg 1, 0x19980000) + 0x100 + 8 * channel
++	// + 4 for channel 0. Used only with boot-arg scmi_perf=1 (looks) or 2 (raises).
++	scmi-perf {
++		shmem = <0x81f08100>;
++		mailbox = <0x19980000>;
++		doorbell = <0x104>;
++	};
++
++	// RPMh (2026-11-24, from the iOS 16.5 port's hakios.pcie.c: CMD_DB_PHYS, RSC_PHYS, TCS(reg) = rsc + 0xd00; the
++	// sequencer's own version register picks the v3 layout): for "bluetooth-wcn-uart"'s supplies and RF clock
++	rpmh {
++		cmd-db = <0x81c60000>;          // reserved-memory "qcom,cmd-db"
++		cmd-db-size = <0x20000>;
++		rsc = <0x18920000>;             // apps_rsc drv-2
++		tcs-offset = <0xd00>;           // where its first (active) slot set begins
++	};
++
++	// What the loader (arch/arm64/boot/) tells the kernel of the machine, for boards with a loader { } section.
++	platform {
++		io-base = <0x00400000>;         // (2026-11-22) as the 16.5 port's loader (platform_popsicle)
++		io-size = <0x3fc00000>;
++		psci = "smc";                   // the psci node's method: "smc" or "hvc"
++		gic-dist = <0x17000000>;        // the arm,gic-v3 node's reg: its first entry
++		gic-redist = <0x17080000>;      // ... its second
++		gic-redist-size = <0x200000>;   // (16.5 port) 8 redistributors of 0x40000 (the tree's redistributor-stride)
++		gic-redist-stride = <0x40000>;
++		ufs = <0x01d84000>;             // optional: the UFS host controller (the ufshc node's reg "ufs_mem"), for the
++		mpidr = <0x000 0x100 0x200 0x300 0x400 0x500 0x10000 0x10100>;
++		                                // loader's and the kernel's own requests to the storage (ufs_native=)
++		cores = <8>;                    // the cpu@ nodes. NOTE (16.5 port): cores 6-7 are MPIDR 0x10000/0x10100, not
++		                                // n << 8: the loader needs our MPIDR table before more than six cores run
++		core-shift = <8>;               // where the core's number is in its reg: 8 for 0x000, 0x100 ..., 0 for 0, 1 ...
++		small-cores = <0x3f>;           // optional: a bit for each core of the lowest capacity-dmips-mhz
++	};
++};
+diff --git a/arch/arm64/boot/loader.c b/arch/arm64/boot/loader.c
+index bbb2dba..f337049 100644
+--- a/arch/arm64/boot/loader.c
++++ b/arch/arm64/boot/loader.c
+@@ -123,6 +123,7 @@ efi_main(efi_handle image, efi_system_table *st)
+ 	}
+ 	note("platform %s%s\n", PLAT->name, PLAT == &platform_given ? " (from OpenCore's boot data)" : "");
+ 
++	flush_log();            /* (2026-12-19 diag: does the log reach logfs at all?) */
+ 	install_exception_hook();
+ 	wdt_arm();
+ 	if (have_payload) {
+@@ -178,6 +179,20 @@ efi_main(efi_handle image, efi_system_table *st)
+ 	/* One-shot mode: run the kernel that came with the image, then reset. */
+ 	if (have_payload) {
+ 		run_kernel(0, 0);
++		/* (2026-12-19 diagnostic) the kernel never ran (run_kernel returned): answer adb with the log */
++		adb_status(ADB_STARTING);
++		fb_can_adb = 1;
++		while (usb_start(1)) {
++			adb_loop();
++			if (!usb_start(0)) {
++				break;
++			}
++			usb_command_loop();
++			BS->stall(100000);
++			USB->stop();
++			usb_connected = 0;
++		}
++		adb_status(ADB_NONE);
+ 	}
+ 	reboot();
+ 	return 0;
+diff --git a/arch/arm64/boot/src/block_page.h b/arch/arm64/boot/src/block_page.h
+index 93411cc..1fa387d 100644
+--- a/arch/arm64/boot/src/block_page.h
++++ b/arch/arm64/boot/src/block_page.h
+@@ -27,7 +27,7 @@
+  */
+ #define BLOCK_MAGIC        0x4b434f4c42574452ULL       /* "RDWBLOCK" */
+ #define BLOCK_VERSION      3
+-#define BLOCK_MAX_PARTS    160
++#define BLOCK_MAX_PARTS    192     /* (HakiOS 192: kernel wants 161 partitions; xnu-uefi was 160) */
+ #define BLOCK_MAX_UNITS    16
+ #define BLOCK_PART_UNIT    1u                          /* the entry is a whole logical unit, not a partition */
+ #define BLOCK_PART_DSU     2u                          /* the DSU image: blocks mapped through its extents, read only */
+diff --git a/arch/arm64/boot/src/conventions.h b/arch/arm64/boot/src/conventions.h
+index ecf7861..3122a02 100644
+--- a/arch/arm64/boot/src/conventions.h
++++ b/arch/arm64/boot/src/conventions.h
+@@ -21,11 +21,11 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
+  * offset inside the kernel's memory window, once; it then survives any
+  * number of kernel runs (nothing writes to it: the root is read-only).
+  */
+-#define RESIDENT_RD_OFFSET  0x08000000ULL
++#define RESIDENT_RD_OFFSET  0x10000000ULL  /* (2026-12-19) 256 MiB: kernel+87MB ramdisk ended past 128 MiB */
+ #define RESIDENT_RD_RESERVE 0x30000000ULL         /* RAM that must remain for the kernel itself */
+ #define PAGE_SIZE_MAX       0x4000ULL
+ 
+-#define LOG_PARTITION       u"logdump"
++#define LOG_PARTITION       u"logfs"      /* (pandora has no logdump: logfs for this debugging) */
+ /*
+  * "boot once" (boot_once.c, and boot/opencore/Library/OcInstallLib.py which writes the record): where in logdump the
+  * record is, past the log; what it begins with ("KRESTOR1"); and the most it carries.
+diff --git a/arch/arm64/boot/src/devicetree.c b/arch/arm64/boot/src/devicetree.c
+index c963942..bdeb4f6 100644
+--- a/arch/arm64/boot/src/devicetree.c
++++ b/arch/arm64/boot/src/devicetree.c
+@@ -104,10 +104,59 @@ static int gamut_p3;    /* boot-arg gamut=p3 (a test): the iPhone's own "P3" lef
+ 
+ static const char *dt_product_name;       /* one's own, in place of the identity's (unit.c: unit_name=) */
+ 
++/* (2026-12-19, ported from the HakiOS loader) boot-arg island=2868: the iPhone 18 Pro Max's identity ---
++ * artwork subtype 2868, artwork scale 3, name, corner radius, root model iPhone19,3. run.c sets it and the
++ * screen itself (chosen display-size/scale: pandora's 1220 x 2656). */
++uint32_t island_subtype;
++
++static int
++phone_screen(void)
++{
++	return island_subtype == 2622 || island_subtype == 2868;
++}
++
++static const char *
++phone_name(void)
++{
++	return island_subtype == 2868 ? "iPhone 18 Pro Max" : "iPhone 18 Pro";
++}
++
++static const char *
++phone_regulatory(void)
++{
++	return island_subtype == 2868 ? "A3717" : "A3713";
++}
++
+ static void
+ dt_identity(struct dt_writer *w, const struct identity_prop *props, uint32_t count, const unsigned char *data)
+ {
+ 	for (uint32_t i = 0; i < count; i++) {
++		if (phone_screen() && str_eq(props[i].name, "artwork-scale-factor") && props[i].length == 4) {
++			dt_prop_u32(w, props[i].name, 3);
++			continue;
++		}
++		if (phone_screen() && (str_eq(props[i].name, "product-name") || str_eq(props[i].name, "product-description"))) {
++			dt_prop_str(w, props[i].name, phone_name());
++			continue;
++		}
++		if (phone_screen() && str_eq(props[i].name, "display-corner-radius") && props[i].length == 8) {
++			uint32_t v[2] = { 124, 2 };
++
++			dt_prop(w, props[i].name, v, sizeof(v));
++			continue;
++		}
++		if (str_eq(props[i].name, "artwork-device-subtype") && island_subtype != 0 && props[i].length >= 4) {
++			unsigned char v[8] = { 0 };
++
++			v[0] = (unsigned char)island_subtype;
++			v[1] = (unsigned char)(island_subtype >> 8);
++			dt_prop(w, props[i].name, v, props[i].length <= 8 ? props[i].length : 4);
++			continue;
++		}
++		if (island_subtype == 2868 && w->depth == 1 && str_eq(props[i].name, "model")) {
++			dt_prop_str(w, props[i].name, "iPhone19,3");
++			continue;
++		}
+ 		if (str_eq(props[i].name, "product-name") && dt_product_name != NULL) {
+ 			continue;
+ 		}
+diff --git a/arch/arm64/boot/src/dsu_place.c b/arch/arm64/boot/src/dsu_place.c
+index b2b4ed9..5bd9ad7 100644
+--- a/arch/arm64/boot/src/dsu_place.c
++++ b/arch/arm64/boot/src/dsu_place.c
+@@ -17,6 +17,8 @@ dsu_find(efi_block_io **userdata_out)
+ 	for (uint64_t at = 0; at < meta_bytes; at += chunk - 64 * 1024) {
+ 		uint64_t n = meta_bytes - at < chunk ? meta_bytes - at : chunk;
+ 
++		wdt_pet();                  /* (2026-12-19 diag: the scan of 64 MiB is longer than the watchdog) */
++
+ 		n -= n % bs;
+ 		if (EFI_ERROR(meta->read_blocks(meta, meta->media->media_id, at / bs, n, ufs_buffer))) {
+ 			print("dsu: metadata read failed at %x\n", at);
+diff --git a/arch/arm64/boot/src/platform.h b/arch/arm64/boot/src/platform.h
+index 2ac9fdd..c1a663c 100644
+--- a/arch/arm64/boot/src/platform.h
++++ b/arch/arm64/boot/src/platform.h
+@@ -15,6 +15,7 @@ struct platform {
+ 	int uefi_charger;                /* the firmware has Qualcomm's charger protocols: the battery is read through them */
+ 	int cores;                       /* at most this many processor cores, numbered from 0 ... */
+ 	int core_shift;                  /* ... in this bit of MPIDR: the phone numbers them in the second affinity field */
++	const uint64_t *mpidr;           /* or each core's MPIDR, where they are not n << core_shift (platform { mpidr }) */
+ 	uint32_t timeout_scale;          /* a kernel on several cores gets this much longer to wait for a lock, 0: as it is */
+ 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
+ 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
+@@ -39,3 +40,21 @@ struct platform {
+  * (bsd/dev/board/board.c).
+  */
+ #include "platforms.h"
++
++/* Core `core`'s MPIDR on platform p, and back: which core an MPIDR is (-1: none of p's). */
++static uint64_t __attribute__((unused))
++plat_core_mpidr(const struct platform *p, int core)
++{
++	return p->mpidr ? p->mpidr[core] : (uint64_t)core << p->core_shift;
++}
++
++static int __attribute__((unused))
++plat_core_of(const struct platform *p, uint64_t mpidr)
++{
++	for (int core = 0; core < p->cores; core++) {
++		if (plat_core_mpidr(p, core) == mpidr) {
++			return core;
++		}
++	}
++	return -1;
++}
+diff --git a/arch/arm64/boot/src/run.c b/arch/arm64/boot/src/run.c
+index a55f665..281e7d3 100644
+--- a/arch/arm64/boot/src/run.c
++++ b/arch/arm64/boot/src/run.c
+@@ -114,8 +114,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		return 0;
+ 	}
+ 	if (!choose_window(&pi)) {
++		flush_log();            /* (2026-12-19 diag) */
+ 		return 0;
+ 	}
++	flush_log();                    /* (2026-12-19 diag: past choose_window) */
+ 
+ 	uint64_t phys_base = win_base;
+ 	uint64_t slide = phys_base - KERNEL_VIRT_BASE; /* pa = va + slide */
+@@ -213,6 +215,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	}
+ 
+ 	/* --- load segments -------------------------------------------------- */
++	print("diag: before segments, top %x\n", top); flush_log();
+ 	lc = (const struct load_command *)(mh + 1);
+ 	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const uint8_t *)lc + lc->cmdsize)) {
+ 		const struct segment_command_64 *sg = (const void *)lc;
+@@ -222,8 +225,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		memset((void *)(sg->vmaddr + slide), 0, sg->vmsize);
+ 		memcpy((void *)(sg->vmaddr + slide), kernel + sg->fileoff, sg->filesize);
+ 	}
++	print("diag: after segments\n"); flush_log();
+ 	print("kernel loaded at pa %x..%x\n", kern_lo, kern_hi);
++	flush_log();
++	print("diag: before pac\n"); flush_log();
+ 	kernel_pac_setup(kernel, pi.kernel_size, mh, slide, kern_lo, kern_hi);
++	print("diag: after pac\n"); flush_log();
+ 	if (rd_resident) {
+ 		print("resident ramdisk at pa %x size %x\n", rd_pa, rd_size);
+ 	} else if (rd_size != 0) {
+@@ -234,6 +241,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	if (rd1_size != 0) {
+ 		print("resident image at pa %x size %x: it is the root (md0), the payload ramdisk is md1\n", rd1_pa, rd1_size);
+ 	}
++	print("diag: after ramdisk\n"); flush_log();
+ 
+ 	/* "bootcpu=N" among the kernel's arguments: run it on core N (see run_on_other_cpu) */
+ 	uint64_t this_mpidr = READ_SYSREG(MPIDR_EL1) & 0xFFFFFF, kernel_mpidr = this_mpidr;
+@@ -245,6 +253,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	int camera_requested = 0;
+ 	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
+ 	gamut_p3 = 0;
++	island_subtype = 0;    /* (2026-12-19) island= parses below */
+ 	/* a run that does not ask for writes does not get them, whatever an earlier run of this
+ 	 * loader asked for (the loader stays resident across runs) */
+ 	block_write_requested = 0;
+@@ -255,7 +264,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	hc_requested = 0;
+ 	for (const char *c = pi.cmdline; *c; c++) {
+ 		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
+-			kernel_mpidr = (uint64_t)(c[8] - '0') << PLAT->core_shift;
++			kernel_mpidr = plat_core_mpidr(PLAT, c[8] - '0');
+ 		}
+ 		more_cores |= (starts_with(c, "cpus=") || starts_with(c, "cpumask=")) && (c == pi.cmdline || c[-1] == ' ');
+ 		battery_requested |= starts_with(c, "battery=1") && (c == pi.cmdline || c[-1] == ' ') &&
+@@ -263,6 +272,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		torch_requested |= starts_with(c, "torch=") && (c == pi.cmdline || c[-1] == ' ') && c[6] >= '1' && c[6] <= '9';
+ 		camera_requested |= starts_with(c, "cam=5") && (c == pi.cmdline || c[-1] == ' ') && (c[5] == 0 || c[5] == ' ');
+ 		gamut_p3 |= starts_with(c, "gamut=p3") && (c == pi.cmdline || c[-1] == ' ');
++		if (starts_with(c, "island=") && (c == pi.cmdline || c[-1] == ' ')) {
++			/* (2026-12-19, from the HakiOS loader) 2868: the iPhone 18 Pro Max's identity (phone_screen() etc) */
++			uint32_t v = 0;
++
++			for (const char *d = c + 7; *d >= '0' && *d <= '9' && v < 100000; d++) {
++				v = v * 10 + (uint32_t)(*d - '0');
++			}
++			island_subtype = (v == 2556 || v == 2796 || v == 2622 || v == 2868) ? v : 0;
++		}
+ 		if (starts_with(c, "ufs=") && (c == pi.cmdline || c[-1] == ' ') && c[4] >= '1' && c[4] <= '2' &&
+ 		    (c[5] == 0 || c[5] == ' ')) {
+ 			ufs_requested = c[4] - '0';
+@@ -291,9 +309,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	if (ufs_requested == 1) {
+ 		ufs_survey();           /* (ufs=1 only: with the block service its 30 KB would fill the log before the run) */
+ 	}
++	print("diag: before block_start ufs=%d\n", ufs_requested); flush_log();
++	wdt_set_ms(65000);              /* (2026-12-19 diag: the 30 s bite is too soon for block_start) */
+ 	if (ufs_requested >= 2) {
+ 		block_start();
+ 	}
++	print("diag: after block_start\n"); flush_log();
+ 	if (checkpoint == CHECKPOINT_SELFTEST) {
+ 		kernel_mpidr = this_mpidr;
+ 	}
+@@ -536,9 +557,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	/* what iBoot takes from the factory configuration of a real phone; fixed size fields */
+ 	dt_prop_padded(&w, "serial-number", unit.serial, 32);
+ 	dt_prop_padded(&w, "mlb-serial-number", unit.mlb, 32);
+-	dt_prop_padded(&w, "model-number", unit.model_number, 32);
+-	dt_prop_padded(&w, "region-info", unit.region, 32);
+-	dt_prop_padded(&w, "regulatory-model-number", "A1865", 32);
++	dt_prop_padded(&w, "model-number", island_subtype == 2868 ? "MJXQ4" : unit.model_number, 32);
++	dt_prop_padded(&w, "region-info", island_subtype == 2868 ? "QL/A" : unit.region, 32);
++	dt_prop_padded(&w, "regulatory-model-number", phone_screen() ? phone_regulatory() : "A1865", 32);
+ 	dt_prop_u32(&w, "#address-cells", 2);
+ 	dt_prop_u32(&w, "#size-cells", 2);
+ 
+@@ -551,9 +572,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	 * The iPhone's screen (identity.h, from its /product): what MobileGestalt answers "main screen scale" from,
+ 	 * and the size the kernel's display reports (MiniIOMobileFramebuffer), whatever the panel really is
+ 	 */
+-	dt_prop_u32(&w, "display-scale", id.scale);
++	dt_prop_u32(&w, "display-scale", phone_screen() ? 3 : id.scale);
+ 	{
+ 		uint32_t size[2] = { id.width, id.height };
++
++		/* (2026-12-19, the owner) with island=2868: iPhone 18 Pro Max scale (3) but pandora's own 1220 x 2656 */
++		if (phone_screen()) {
++			size[0] = 1220;
++			size[1] = 2656;
++		}
+ 		dt_prop(&w, "display-size", size, sizeof(size));
+ 	}
+ 	dt_prop_u32(&w, "display-rotation", 0);
+@@ -729,13 +756,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
+ 	 */
+ 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
+-	int cpu_count = 1, boot_core = (int)(kernel_mpidr >> plat->core_shift);
++	int cpu_count = 1, boot_core = plat_core_of(plat, kernel_mpidr);
+ 
+ 	if (more_cores) {
+ 		for (int distance = 1; distance < plat->cores; distance++) {
+ 			for (int side = 0; side < 2; side++) {
+ 				int core = side == 0 ? boot_core + distance : boot_core - distance;
+-				uint64_t mpidr = (uint64_t)core << plat->core_shift;
++				uint64_t mpidr = core < 0 || core >= plat->cores ? 0 : plat_core_mpidr(plat, core);
+ 				int64_t state;
+ 
+ 				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
+@@ -773,11 +800,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
+ 		/* the kernel's Edge scheduler places threads by the cluster type: E for the slower cores, P for the rest
+ 		 * (XNU's ml_parse_cpu_topology reads it as a number, 'E' or 'P') */
+-		if (plat->small_cores & (1u << ((cpu_mpidr[i] >> plat->core_shift) & 31))) {
++		/* (2026-12-19) HakiOS loader writes NO cluster-type: its kernel's ml_parse_cpu_topology takes the
++		 * E/P cluster path then (and asserts).  Only small-core, as the HakiOS loader does. */
++		if (plat_core_of(plat, cpu_mpidr[i]) >= 0 &&
++		    (plat->small_cores & (1u << (plat_core_of(plat, cpu_mpidr[i]) & 31)))) {
+ 			dt_prop_u32(&w, "small-core", 1);
+-			dt_prop_u32(&w, "cluster-type", 'E');
+-		} else {
+-			dt_prop_u32(&w, "cluster-type", 'P');
+ 		}
+ 		dt_end(&w);
+ 	}
+diff --git a/arch/arm64/boot/src/ufs_service.c b/arch/arm64/boot/src/ufs_service.c
+index 8fa5532..055fe8a 100644
+--- a/arch/arm64/boot/src/ufs_service.c
++++ b/arch/arm64/boot/src/ufs_service.c
+@@ -109,6 +109,7 @@ block_start(void)
+ 	memset(&block_shared, 0, sizeof(block_shared));
+ 	block_parts_kept = 0;
+ 	block_tables();
++	print("diag: block_tables done\n"); flush_log();
+ 	/* the logical units: the block devices that are not partitions of another */
+ 	if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &blk_guid, NULL, &count, &handles))) {
+ 		for (uint64_t i = 0; i < count && nunits < BLOCK_MAX_UNITS; i++) {
+@@ -133,6 +134,7 @@ block_start(void)
+ 			nunits++;
+ 		}
+ 	}
++	print("diag: units listed: %d\n", nunits); flush_log();
+ 	if (EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &part_guid, NULL, &count, &handles))) {
+ 		/* Keep storage usable on firmware that publishes only whole-device Block I/O handles. */
+ 		for (uint64_t u = 0; u < nunits && block_shared.parts + nunits < BLOCK_MAX_PARTS; u++) {
+@@ -184,6 +186,7 @@ block_start(void)
+ 			block_io2_probe(handles[i], bio);
+ 		}
+ 	}
++	print("diag: partitions listed: %d\n", block_shared.parts); flush_log();
+ 	partitions_done:
+ 	if (block_darwin_part[0] != '\0') {
+ 		print("ufs: darwin_part=%s: %d partition(s) handed on as darwin\n", (const char *)block_darwin_part,
+@@ -264,6 +267,7 @@ block_start(void)
+ 	block_shared.version = BLOCK_VERSION;
+ 	block_shared.size = sizeof(block_shared);
+ 	block_shared.buffer_size = BLOCK_BUFFER_SIZE;
++	print("diag: block_start tail\n"); flush_log();
+ 	block_shared.buffer_pa = (uint64_t)(uintptr_t)block_buffer;
+ 	clean_dcache((uint64_t)(uintptr_t)&block_shared, (uint64_t)(uintptr_t)&block_shared + sizeof(block_shared));
+ 	block_enabled = 1;
+diff --git a/arch/arm64/boot/src/xnu.h b/arch/arm64/boot/src/xnu.h
+index 85d1bc8..ada7709 100644
+--- a/arch/arm64/boot/src/xnu.h
++++ b/arch/arm64/boot/src/xnu.h
+@@ -14,7 +14,7 @@ struct boot_video {
+  * workbench/tools_test.py compares the two. (608 until 25.11, the older loader's layout: a run's line was some 540 bytes by
+  * then, and three more arguments cut the last one, a run's wifi_mac, to "cc:42" -- the radio had no address, and no network.)
+  */
+-#define BOOT_LINE_LENGTH 1024
++#define BOOT_LINE_LENGTH 608      /* (2026-12-19 HakiOS kernel pexpert boot.h is 608, not 1024!) */
+ 
+ struct boot_args {
+ 	uint16_t revision;
+diff --git a/boot/opencore/Library/OcBootImageLib.py b/boot/opencore/Library/OcBootImageLib.py
+index aa5f2de..14f8b31 100644
+--- a/boot/opencore/Library/OcBootImageLib.py
++++ b/boot/opencore/Library/OcBootImageLib.py
+@@ -17,7 +17,7 @@ from typing import NamedTuple
+ from . import OcLkLib as lk
+ 
+ PAYLOAD_MAGIC = 0x50554E58                 # "XNUP"
+-PAYLOAD_MAX = 0x04000000                   # the room the UEFI's memory map leaves for a payload
++PAYLOAD_MAX = 0x08000000                   # the room the UEFI's memory map leaves for a payload
+ BASE, KERNEL_OFFSET, RAMDISK_OFFSET, TAGS_OFFSET, DTB_OFFSET = 0x10000000, 0x8000, 0x01000000, 0x100, 0x01F00000
+ PAGE = 2048
+ PAGES = (2048, 4096, 16384)                # the page sizes ABLs take (header 0 to 2; 3 and 4 are 4096)
+diff --git a/boot/opencore/Library/OcConfigurationLib.py b/boot/opencore/Library/OcConfigurationLib.py
+index f236c2a..6184ca1 100644
+--- a/boot/opencore/Library/OcConfigurationLib.py
++++ b/boot/opencore/Library/OcConfigurationLib.py
+@@ -48,7 +48,7 @@ UEFI_DIR = 'OC/UEFI'
+ DUET = 'OC/UEFI/OpenDuet.bin'
+ BOOT_DTB = 'OC/UEFI/device-tree.dtb'
+ PAYLOAD_BASE = 0xF0000000           # where Darwin's loader looks for its payload (its conventions.h)
+-PAYLOAD_ROOM = 0x04000000 - 0x1000  # what OpenDuet keeps for it there (OcDuetLib.PAYLOAD_MAX, less its headers)
++PAYLOAD_ROOM = 0x08000000 - 0x1000  # what OpenDuet keeps for it there (OcDuetLib.PAYLOAD_MAX, less its headers)
+ LOGS = 'OC/Logs'
+ 
+ # A first boot: the kernel's log and launchd's picker on the screen. thermal=0: Darwin's thermal limiter is on by
+@@ -390,7 +390,7 @@ def check_config(config: dict, kernel: bool = True) -> tuple[list[str], list[str
+         if path.startswith(('/', '\\')) or ':' in path[:3] or '..' in path.replace('\\', '/').split('/'):
+             errors.append(f'{where}: {path} is outside the EFI folder; paths are from it (OC/...)')
+     base = config['UEFI']['PayloadBase']
+-    if base <= 0 or base % 0x200000 or base + 0x04000000 > 1 << 39:
++    if base <= 0 or base % 0x200000 or base + 0x08000000 > 1 << 39:
+         errors.append(f'UEFI > PayloadBase: {base:#x}; a 2 MiB-aligned address under 512 GiB is needed (Darwin\'s '
+                       f'loader looks at {PAYLOAD_BASE:#x})')
+     elif base != PAYLOAD_BASE:
+@@ -532,7 +532,7 @@ def check_files(efi: Path, config: dict, kernel: bool = True) -> tuple[list[str]
+     if root is None:
+         warnings.append(f'Kernel > RamDisk: {config["Kernel"]["RamDisk"]} is missing: the kernel will start and wait '
+                         'for a root (opencore root EFI)')
+-    elif root.stat().st_size > 60 << 20:
++    elif root.stat().st_size > 100 << 20:   # (2026-12-19: payload limit is 0x08000000; the IPA root image is 87 MB)
+         errors.append(f'{root.relative_to(efi)}: over 60 MiB, it does not fit in a boot image')
+     # the payload as opencore pack makes it: the loader, the kernel, the RAM disk, behind OpenDuet in 64 MiB
+     parts = [efi / paths['Booter > Loader > Path'], efi / paths['Kernel > Path']] + ([root] if root else [])
+@@ -676,7 +676,7 @@ def validate(efi: Path, uefi_at: int | None = None) -> tuple[list[str], list[str
+     return errors + more_errors, warnings + more_warnings
+ 
+ 
+-def payload_clash(dtb: bytes, base: int, size: int = 0x04000000) -> str:
++def payload_clash(dtb: bytes, base: int, size: int = 0x08000000) -> str:
+     """The name of a reserved region of the device tree(s) DTB that [BASE, BASE + SIZE) falls in, or ''."""
+     from . import OcDeviceTreeLib as fdt, OcProfileLib
+     for tree in lk.trees_of(dtb):
+diff --git a/boot/opencore/Library/OcDuetLib.py b/boot/opencore/Library/OcDuetLib.py
+index 152ff6b..5062f4a 100644
+--- a/boot/opencore/Library/OcDuetLib.py
++++ b/boot/opencore/Library/OcDuetLib.py
+@@ -26,7 +26,7 @@ CONFIG_AT = 0x40
+ CONFIG = struct.Struct('<4sIQQQQIIIIQI4xQ')       # OpenDuet.c, struct duet_config
+ LAYERS = struct.Struct('<4Q')          # (behind it: struct duet_config's layers)
+ PAYLOAD_BASE = 0xF0000000                         # Darwin's loader looks for its payload there (conventions.h)
+-PAYLOAD_MAX = 0x04000000
++PAYLOAD_MAX = 0x08000000
+ IN_RAMDISK = 1                                    # config flags: the payload is the RAM disk (/chosen, linux,initrd-*)
+ FLAGS = ['--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin', '-nostdlib', '-fpie', '-mstrict-align',
+          '-mgeneral-regs-only', '-O2', '-fno-stack-protector', '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',
+diff --git a/boot/opencore/Library/OcProfileLib.py b/boot/opencore/Library/OcProfileLib.py
+index 66573f1..9594eda 100644
+--- a/boot/opencore/Library/OcProfileLib.py
++++ b/boot/opencore/Library/OcProfileLib.py
+@@ -141,7 +141,7 @@ def ram(root: fdt.Node, regs) -> list[tuple[int, int]]:
+     return out
+ 
+ 
+-def payload_room(root: fdt.Node, regs, base: int = 0xF0000000, size: int = 0x04000000) -> str:
++def payload_room(root: fdt.Node, regs, base: int = 0xF0000000, size: int = 0x08000000) -> str:
+     """Why the payload cannot go to BASE on the phone of this tree, or ''."""
+     there = ram(root, regs)
+     if there and not any(b <= base and base + size <= e for b, e in there):
+diff --git a/boot/opencore/Library/OcUsbLib.py b/boot/opencore/Library/OcUsbLib.py
+index fb7e80e..41f4bb9 100644
+--- a/boot/opencore/Library/OcUsbLib.py
++++ b/boot/opencore/Library/OcUsbLib.py
+@@ -43,33 +43,41 @@ CLOCK_UNITS = ('infracfg', 'topckgen', 'pericfg')
+ 
+ # The same for Qualcomm's chips, whose USB 3 controller is Synopsys's DWC3: offsets in the global clock controller (GCC) of
+ # what belongs to the phone's main port, after Linux's gcc-*.c. A row: the power domain's register (the controller's reset is
+-# the one before it), the bus's branches, the controller's, its sleep clock's, the UTMI's, the HS PHY's reset, the UTMI's own
+-# source. The controller's source is right behind the UTMI's branch, on every one of them.
+-QCOM_NEW = (0xf004, (0xf07c, 0xf080), 0xf010, 0xf018, 0xf01c, 0x12000, 0xf038)
+-QCOM_6115 = (0x1a004, (0x1a084, 0x1a080, 0x1d008), 0x1a010, 0x1a014, 0x1a018, 0x1c000, 0x1a034)
+-QCOM_7150 = (0xf004, (0x502c, 0x8201c, 0x6a004), 0xf010, 0xf014, 0xf018, 0x26000, 0xf034)
+-QCOM_845 = (0xf004, (0x502c, 0x8201c, 0x6a004), 0xf00c, 0xf010, 0xf014, 0x12000, 0xf030)
++# the one before it), the bus's branches, the controller's, its sleep clock's, the UTMI's, the HS PHY's reset, the controller's
++# source, the UTMI's own source, and whether the domain is one of the newer ones that says "up" at CFG_GDSCR's bit 16, four
++# after its own, and is to keep its flip-flops (Linux's POLL_CFG_GDSCR | RETAIN_FF_ENABLE). The controller's source is right
++# behind the UTMI's branch except on sm8850 (0x3902c, the source at 0x39034).
++QCOM_NEW = (0xf004, (0xf07c, 0xf080), 0xf010, 0xf018, 0xf01c, 0x12000, 0xf020, 0xf038, False)
++QCOM_6115 = (0x1a004, (0x1a084, 0x1a080, 0x1d008), 0x1a010, 0x1a014, 0x1a018, 0x1c000, 0x1a01c, 0x1a034, False)
++QCOM_7150 = (0xf004, (0x502c, 0x8201c, 0x6a004), 0xf010, 0xf014, 0xf018, 0x26000, 0xf01c, 0xf034, False)
++QCOM_845 = (0xf004, (0x502c, 0x8201c, 0x6a004), 0xf00c, 0xf010, 0xf014, 0x12000, 0xf018, 0xf030, False)
++QCOM_8850 = (0x39004, (0x39090, 0x39094), 0x39018, 0x39028, 0x3902c, 0x12000, 0x39034, 0x3904c, True)
+ QCOM_CLOCKS = {
+     'kona': QCOM_NEW, 'sm8250': QCOM_NEW, 'lahaina': QCOM_NEW, 'sm8350': QCOM_NEW, 'yupik': QCOM_NEW, 'sm7325': QCOM_NEW,
+     'sc7280': QCOM_NEW,
+-    'waipio': (0x49004, (0x49084, 0x49088), 0x49018, 0x49020, 0x49024, 0x22000, 0x49040),
+-    'sm8150': (0xf004, (0xf078, 0xf07c), 0xf010, 0xf014, 0xf018, 0x12000, 0xf034),
+-    'sm6150': (0xf004, (0xf078, 0xf07c, 0x6a004), 0xf010, 0xf014, 0xf018, 0xd000, 0xf034),
++    'waipio': (0x49004, (0x49084, 0x49088), 0x49018, 0x49020, 0x49024, 0x22000, 0x49028, 0x49040, False),
++    'sm8150': (0xf004, (0xf078, 0xf07c), 0xf010, 0xf014, 0xf018, 0x12000, 0xf01c, 0xf034, False),
++    'sm6150': (0xf004, (0xf078, 0xf07c, 0x6a004), 0xf010, 0xf014, 0xf018, 0xd000, 0xf01c, 0xf034, False),
+     'sdmmagpie': QCOM_7150, 'sm7150': QCOM_7150, 'atoll': QCOM_7150, 'sm7125': QCOM_7150, 'sc7180': QCOM_7150,
+-    'lagoon': (0x1a004, (0x1101c, 0x3e010), 0x1a00c, 0x1a014, 0x1a018, 0x1d000, 0x1a034),
+-    'trinket': (0x1a004, (0x1a084, 0x1d008), 0x1a010, 0x1a014, 0x1a018, 0x1c000, 0x1a034),
++    'lagoon': (0x1a004, (0x1101c, 0x3e010), 0x1a00c, 0x1a014, 0x1a018, 0x1d000, 0x1a01c, 0x1a034, False),
++    'trinket': (0x1a004, (0x1a084, 0x1d008), 0x1a010, 0x1a014, 0x1a018, 0x1c000, 0x1a01c, 0x1a034, False),
+     'bengal': QCOM_6115, 'sm6115': QCOM_6115,
+-    'blair': (0x1a004, (0x1a084, 0x1d008), 0x1a010, 0x1a014, 0x1a018, 0x1c000, 0x1a034),
++    'blair': (0x1a004, (0x1a084, 0x1d008), 0x1a010, 0x1a014, 0x1a018, 0x1c000, 0x1a01c, 0x1a034, False),
+     'sdm845': QCOM_845, 'sdm670': QCOM_845, 'sdm710': QCOM_845,
+-    'sdm660': (0xf004, (0x5018, 0xf03c, 0x6a004), 0xf008, 0xf00c, 0xf010, 0x12000, 0xf028),
+-    'msm8998': (0xf004, (0x5018, 0x82024, 0x6a004), 0xf008, 0xf00c, 0xf010, 0x12000, 0xf028),
++    'sdm660': (0xf004, (0x5018, 0xf03c, 0x6a004), 0xf008, 0xf00c, 0xf010, 0x12000, 0xf014, 0xf028, False),
++    'msm8998': (0xf004, (0x5018, 0x82024, 0x6a004), 0xf008, 0xf00c, 0xf010, 0x12000, 0xf014, 0xf028, False),
++    'sm8850': QCOM_8850, 'canoe': QCOM_8850,
+ }
+ QCOM_CLOCKS.update({'sm8450': QCOM_CLOCKS['waipio'], 'sm6350': QCOM_CLOCKS['lagoon'], 'sm6125': QCOM_CLOCKS['trinket'],
+                     'sm6375': QCOM_CLOCKS['blair'], 'sdm636': QCOM_CLOCKS['sdm660'], 'sdm630': QCOM_CLOCKS['sdm660']})
+ GPLL0_FIFTH = 0x109             # a source's settings: GPLL0 (600 MHz on all of them) / 5
+ QSCRATCH = 0xf8800              # Qualcomm's own registers around the controller
+ SNPS, QUSB, QUSB_V2 = 'qcom,usb-hsphy-snps-femto', 'qcom,qusb2phy', 'qcom,qusb2phy-v2'
++M31 = 'qcom,usb-m31-eusb2-phy'  # (the eUSB2 one after the Synopsys femto: sm8750 and on)
+ PHY_AT = 0x800                  # the USB 2 port's registers in its PHY's block
++# The TCSR clock controller's USB 2 gate, by clock id, as an offset into its node: Linux's tcsrcc-kaanapali.c (the clock
++# after USB3's, TCSR_USB2_CLKREF_EN, at 0x1505c of the 0x1fc0000 block; this phone's node begins at 0x1fd5044).
++TCSR_CLOCKS = {'sm8850': {2: 0x18}, 'canoe': {2: 0x18}}
+ 
+ 
+ class UsbError(RuntimeError):
+@@ -101,16 +109,20 @@ def clock_steps(chip: str, units: dict[str, int]) -> list[str]:
+ def qcom_clock_steps(gcc: int, row: tuple, gdsc: int) -> list[str]:
+     """The controller's power, its reset, its clocks. The power and the two clocks its registers need are waited for: a
+     register with none may never answer, and the UEFI would hang there."""
+-    _, bus, master, sleep, utmi, _, utmi_source = row
+-    out = power_steps(gdsc) + [f'change {gdsc - 4:#x} 0x1 0x1', 'wait 200', f'change {gdsc - 4:#x} 0x1 0x0', 'wait 200']
+-    for source, setting in ((utmi + 4, GPLL0_FIFTH), (utmi_source, 1)):
++    _, bus, master, sleep, utmi, _, source, utmi_source, cfg_gdsc = row
++    out = power_steps(gdsc, cfg_gdsc) + [f'change {gdsc - 4:#x} 0x1 0x1', 'wait 200',
++                                        f'change {gdsc - 4:#x} 0x1 0x0', 'wait 200']
++    for source, setting in ((source, GPLL0_FIFTH), (utmi_source, 1)):
+         at = gcc + source
+         out += [f'change {at + 4:#x} 0x10371f {setting:#x}', f'change {at:#x} 0x1 0x1', f'until {at:#x} 0x1 0x0']
+     out += [f'change {gcc + branch:#x} 0x1 0x1' for branch in (*bus, master, sleep, utmi)]
+     return out + [f'until {gcc + branch:#x} 0x80000000 0x0' for branch in (master, utmi)]
+ 
+ 
+-def power_steps(gdsc: int) -> list[str]:
++def power_steps(gdsc: int, cfg_gdsc: bool = False) -> list[str]:
++    if cfg_gdsc:                # (its "up" is the CFG_GDSCR after it; its bit 11 keeps the flip-flops: Linux's gdsc.c)
++        return [f'change {gdsc:#x} 0x1 0x0', f'until {gdsc + 4:#x} 0x10000 0x10000',
++                f'change {gdsc:#x} 0x800 0x800', 'wait 50']
+     return [f'change {gdsc:#x} 0x1 0x0', f'until {gdsc:#x} 0x80000000 0x80000000']
+ 
+ 
+@@ -134,6 +146,21 @@ def snps_steps(phy: int, node: fdt.Node) -> list[str]:
+             change(0x64, 8), change(0x94, 2), 'wait 100']
+ 
+ 
++M31_STEPS = ((0x94, 0x02, 0x02), (0x50, 0x02, 0x02), (0x54, 0x01, 0x01),   # CFG0 override, POR, PHY_ENABLE
++             (0x154, 0x01, 0x00), (0xb8, 0x01, 0x01),                        # PLL_EN off, FSEL_SEL
++             (0x54, 0x70, 0x60),                                            # FSEL: 38.4 MHz
++             (0x16c, 0x0c, 0x00), (0x17c, 0x0f, 0x07), (0x168, 0x07, 0x00), (0x15c, 0x03, 0x00),   # TX, PLL overrides
++             (0x64, 0x08, 0x08), (0x64, 0x04, 0x04), (0x3c, 0x01, 0x01),     # suspend select, suspend, SLEEPM
++             (0x54, 0x02, 0x02), (0x54, 0x04, 0x00),                        # SIDDQ_SEL, SIDDQ
++             (0x50, 0x02, 0x00), (0x64, 0x08, 0x00), (0x94, 0x02, 0x00))   # POR off, suspend select off, override off
++
++
++def m31_steps(phy: int) -> list[str]:
++    """Qualcomm's M31 eUSB2 PHY (the one after the Synopsys femto), in the order Linux's phy-qcom-m31-eusb2.c has: its
++    set-up, the transmitter's overrides at a 38.4 MHz reference, and the release out of its reset."""
++    return [f'change {phy + at:#x} {mask:#x} {value:#x}' for at, mask, value in M31_STEPS] + ['wait 100']
++
++
+ def qusb_steps(phy: int, node: fdt.Node, second: bool, differential: bool) -> list[str]:
+     """Qualcomm's own PHY (QUSB2) of the older chips: off, the phone's settings, on, its PLL waited for."""
+     settings = pairs(node, 'qcom,qusb-phy-init-seq')
+@@ -249,6 +276,24 @@ def musb(root: fdt.Node, regs, path: str) -> dict:
+             'steps': clocks + phy_steps(places[1][0] + PHY_AT)}
+ 
+ 
++def m31_clock_steps(root: fdt.Node, regs, phy: str, chip: str) -> list[str]:
++    """The gate in the TCSR clock controller that gives an M31 eUSB2 PHY its reference clock (Linux: TCSR_USB2_CLKREF_EN).
++    The PHY's clocks name it: the controller has "tcsr" in its compatible. Where that gate is not known here, it stays as
++    the bootloader left it."""
++    node, paths, cells = root.find(phy), phandles(root), root.find(phy).cells('clocks')
++    for i, name in enumerate(node.strings('clock-names')):
++        if name not in ('ref_clk', 'ref') or 2 * i + 1 >= len(cells):
++            continue
++        controller_path = paths.get(cells[2 * i])
++        controller = root.find(controller_path) if controller_path else None
++        offset = TCSR_CLOCKS.get(chip, {}).get(cells[2 * i + 1])
++        if controller is None or offset is None or 'tcsr' not in ' '.join(controller.compatible()).lower():
++            continue
++        base = regs.get(controller_path) or [(0, 0)]
++        return [f'change {base[0][0] + offset:#x} 0x1 0x1', 'wait 100']
++    return []
++
++
+ def dwc3(root: fdt.Node, regs, path: str) -> dict:
+     """Qualcomm's: the node with its clocks and power ("ssusb") and, in it, Synopsys's, which names the PHYs."""
+     outer = path
+@@ -264,7 +309,7 @@ def dwc3(root: fdt.Node, regs, path: str) -> dict:
+     inner = [child for child in node.children if child.cells('usb-phy')] + [node]
+     kinds, phy = [], None
+     for each in named(inner[0].cells('usb-phy')):
+-        kind = next((k for k in (SNPS, QUSB_V2, QUSB) if k in root.find(each).compatible()), None)
++        kind = next((k for k in (SNPS, QUSB_V2, QUSB, M31) if k in root.find(each).compatible()), None)
+         kinds += root.find(each).compatible()
+         if kind and regs.get(each) and phy is None:
+             names, phy = root.find(each).strings('reg-names'), each
+@@ -281,10 +326,14 @@ def dwc3(root: fdt.Node, regs, path: str) -> dict:
+     gdsc = regs[supply[0]][0][0] if supply else gcc + row[0] if gcc and row else 0
+     known = bool(row and gcc and gdsc == gcc + row[0])          # (the phone's main port, not its second one)
+     steps = qcom_clock_steps(gcc, row, gdsc) if known else power_steps(gdsc) if gdsc else []
++    if phy_kind == M31:                   # (its reference clock is on before its reset is let go)
++        steps += m31_clock_steps(root, regs, phy, chip)
+     if known:
+         steps += [f'change {gcc + row[5]:#x} 0x1 0x1', 'wait 150', f'change {gcc + row[5]:#x} 0x1 0x0', 'wait 100']
+     if phy_kind == SNPS:
+         steps += snps_steps(phy_base, root.find(phy))
++    elif phy_kind == M31:
++        steps += m31_steps(phy_base)
+     else:
+         scheme = root.find(phy).string('qcom,phy-clk-scheme')
+         steps += qusb_steps(phy_base, root.find(phy), phy_kind == QUSB_V2,
+diff --git a/boot/opencore/Platform/OpenCore/OpenCoreBoot.py b/boot/opencore/Platform/OpenCore/OpenCoreBoot.py
+index bdd88be..1b163fb 100644
+--- a/boot/opencore/Platform/OpenCore/OpenCoreBoot.py
++++ b/boot/opencore/Platform/OpenCore/OpenCoreBoot.py
+@@ -151,6 +151,12 @@ def payload_of(efi: Path, extra_args: list[str] | None = None, with_loader: bool
+         entries.append(('bootlogo', OcBootLogoLib.from_source(LOGO)))
+     if ramdisk is not None and not any(a.startswith('rd=') for a in arguments):
+         arguments.append('rd=md0')
++    import os
++    if os.environ.get('HAKIOS_CHECKPOINT'):
++        entries.append(('checkpoint', (os.environ['HAKIOS_CHECKPOINT'] + '\0').encode()))
++    driver = OcUsbLib.entry(config['UEFI'].get('Usb', {}))
++    if driver:
++        entries.append((OcUsbLib.ENTRY, driver))      # (2026-12-19) adb in the loader too for the full boot
+     return OcBootImageLib.payload(entries, ' '.join(arguments))
+ 
+ 
+diff --git a/boot/opencore/Platform/OpenDuet/OpenDuet.c b/boot/opencore/Platform/OpenDuet/OpenDuet.c
+index 40af1b2..77e3eff 100644
+--- a/boot/opencore/Platform/OpenDuet/OpenDuet.c
++++ b/boot/opencore/Platform/OpenDuet/OpenDuet.c
+@@ -1380,6 +1380,13 @@ static efi_status bs_exit_boot_services(efi_handle image, uint64_t key)
+ #define UFS_UTRLDBR     0x58
+ #define UFS_UTRLRSR     0x60
+ #define UFS_UTRLCNR     0x64
++#define UFS_UTMRLBA     0x70
++#define UFS_UTMRLBAU    0x74
++#define UFS_UTMRLRSR    0x80
++#define UFS_UICCMD      0x90
++#define UFS_UICARG1     0x94
++#define UFS_UICARG2     0x98
++#define UFS_UICARG3     0x9c
+ #define UFS_UCD_RESP    512             /* the response UPIU's place in the command descriptor */
+ #define UFS_UCD_PRDT    1024            /* the PRD table's */
+ #define UFS_UCD_BYTES   (4 * PAGE)
+@@ -1492,6 +1499,10 @@ static efi_status ufs_command(uint8_t lun, const uint8_t *cdb, unsigned cdb_len,
+ 	while (ufs_rd(UFS_UTRLDBR) & 1) {
+ 		if (READ_SYSREG(CNTVCT_EL0) - from > ufs_seconds_ticks(10)) {
+ 			say("UFS: a command not done in 10 s, LUN", lun);
++			say("  its IS HCS at the timeout", (uint64_t)ufs_rd(UFS_IS) << 32 | ufs_rd(UFS_HCS));
++			say("  its HCE, UTRLRSR, UTRLDBR", (uint64_t)ufs_rd(UFS_HCE) << 32 | (uint64_t)ufs_rd(UFS_UTRLRSR) << 16 | ufs_rd(UFS_UTRLDBR));
++			say("  its TRD command text (word 0), OCS", (uint64_t)ufs_list[0] << 32 | (ufs_list[2] & 0xff));
++			say("  its response UPIU: type, status", (uint64_t)u[UFS_UCD_RESP + 6] << 8 | u[UFS_UCD_RESP + 7]);
+ 			ufs_dead = 1;
+ 			return EFI_DEVICE_ERROR;
+ 		}
+@@ -1723,6 +1734,31 @@ static void ufs_partitions(struct ufs_unit *unit)
+ 	}
+ }
+ 
++/* (2026-12-19) one UIC command (DME_GET 1, DME_SET 2): attribute in ARG1, value in / out through ARG3;
++ * completion is UIC_COMMAND_COMPL (IS 0x400, written back to clear). Returns 0, or -1 if it did not complete. */
++static int ufs_uic_command(uint32_t opcode, uint32_t arg1, uint32_t arg3, uint32_t *out)
++{
++	uint64_t from = READ_SYSREG(CNTVCT_EL0);
++	uint32_t v = 0;
++
++	ufs_wr(UFS_IS, 0x400);
++	ufs_wr(UFS_UICARG1, arg1);
++	ufs_wr(UFS_UICARG2, 0);
++	ufs_wr(UFS_UICARG3, arg3);
++	ufs_wr(UFS_UICCMD, opcode);
++	while (!(v & 0x400) && READ_SYSREG(CNTVCT_EL0) - from < ufs_seconds_ticks(2)) {
++		v = ufs_rd(UFS_IS);
++	}
++	if (!(v & 0x400)) {
++		return -1;
++	}
++	ufs_wr(UFS_IS, 0x400);
++	if (out != 0) {
++		*out = ufs_rd(UFS_UICARG3);
++	}
++	return (int)(ufs_rd(UFS_UICARG2) & 0xff);        /* 0: the command's result code, success */
++}
++
+ static void ufs_start(void)
+ {
+ 	uint64_t at;
+@@ -1738,10 +1774,122 @@ static void ufs_start(void)
+ 	}
+ 	uint32_t hce = ufs_rd(UFS_HCE), hcs = ufs_rd(UFS_HCS), rsr = ufs_rd(UFS_UTRLRSR), db = ufs_rd(UFS_UTRLDBR);
+ 	say("UFS controller", ufs_hc);
++	say("  its CAP", ufs_rd(0x00));
++	say("  its version", ufs_rd(0x08));
++	say("  its MCQCAP", ufs_rd(0x04));
++	say("  its MEM_CFG MCQ_CFG", (uint64_t)ufs_rd(0x300) << 32 | ufs_rd(0x380));
++	{
++		/* (2026-12-19) the apps-SMMU (pandora: apps-smmu@15000000) and the UFS stream 0x60: does it translate? */
++		uint32_t cr0 = 0, id0 = 0, id1 = 0;
++		const uint64_t smmu = 0x15000000;
++
++		if (duet_probe(smmu, &cr0) && duet_probe(smmu + 0x20, &id0) && duet_probe(smmu + 0x24, &id1)) {
++			uint32_t n, streams = id0 & 0xff;
++
++			say("  SMMU CR0 ID0 ID1", (uint64_t)cr0 << 32 | (uint64_t)(id1 & 0xffff) << 16 | (id0 & 0xffff));
++			for (n = 0; n < streams; n++) {
++				uint32_t smr = 0, s2cr = 0;
++
++				if (!duet_probe(smmu + 0x800 + 4 * n, &smr) || !(smr >> 31) ||
++				    ((smr ^ 0x60) & ~(smr >> 16) & 0x7fff) != 0) {
++					continue;
++				}
++				if (duet_probe(smmu + 0xc00 + 4 * n, &s2cr)) {
++					uint32_t shift = id1 >> 31 ? 16 : 12, sctlr = 0, cbar = 0;
++					uint64_t pages = 2ULL << ((id1 >> 28) & 7), bank = s2cr & 0xff;
++
++					say("  SMMU stream 0x60: its SMR, S2CR", (uint64_t)smr << 32 | s2cr);
++					if (duet_probe(smmu + ((pages + bank) << shift), &sctlr) &&
++					    duet_probe(smmu + (1ULL << shift) + 4 * bank, &cbar)) {
++						say("  SMMU stream 0x60: its bank's SCTLR, CBAR", (uint64_t)sctlr << 32 | cbar);
++					}
++				}
++				break;
++			}
++			if (n == streams) {
++				say("  SMMU: stream 0x60 has no match table entry, CR0", cr0);
++			}
++		}
++	}
++	say("  its HCE HCS UTRLRSR UTRLDBR", (uint64_t)hce << 48 | (uint64_t)hcs << 32 | (uint64_t)rsr << 16 | db);
+ 	if (hce != 1 || (hcs & 0xb) != 0xb || db != 0) {
+ 		say("  not left ready by ABL (HCE, HCS, doorbell): no storage", (uint64_t)hce << 40 | (uint64_t)hcs << 8 | db);
+ 		return;
+ 	}
++	/* (2026-12-19) the state ABL left did not take a UTRL command on pandora (10 s timeout, HCS 0x10f: a
++	 * power-mode change pending).  Do Linux's ufshcd_hba_enable (HCE 0 -> 1) and ufshcd_dme_link_startup
++	 * (UIC command 0x16) and then our own lists. */
++	{
++		uint64_t from;
++		uint32_t v = 0;
++
++		ufs_wr(UFS_HCE, 0);
++		from = READ_SYSREG(CNTVCT_EL0);
++		while ((ufs_rd(UFS_HCE) & 1) && READ_SYSREG(CNTVCT_EL0) - from < ufs_seconds_ticks(1)) {
++		}
++		ufs_wr(UFS_HCE, 1);
++		from = READ_SYSREG(CNTVCT_EL0);
++		do {
++			v = ufs_rd(UFS_HCE);
++		} while (!(v & 1) && READ_SYSREG(CNTVCT_EL0) - from < ufs_seconds_ticks(2));
++		say("  after HCE stop/start: HCE, HCS", (uint64_t)v << 32 | ufs_rd(UFS_HCS));
++		ufs_wr(UFS_IS, 0x400);                                   /* (a stale UIC command complete: 1 to clear) */
++		ufs_wr(UFS_UICARG1, 0);
++		ufs_wr(UFS_UICARG2, 0);
++		ufs_wr(UFS_UICARG3, 0);
++		ufs_wr(UFS_UICCMD, 0x16);                                /* UIC_CMD_DME_LINK_STARTUP */
++		from = READ_SYSREG(CNTVCT_EL0);
++		v = 0;
++		while (!(v & 0x400) && READ_SYSREG(CNTVCT_EL0) - from < ufs_seconds_ticks(1)) {
++			v = ufs_rd(UFS_IS);
++		}
++		say("  after the UIC link startup: IS, UIC arg2", (uint64_t)v << 32 | ufs_rd(UFS_UICARG2));
++		if (v & 0x400) {
++			ufs_wr(UFS_IS, 0x400);
++		}
++		say("  after link startup: HCS, HCE", (uint64_t)ufs_rd(UFS_HCS) << 32 | ufs_rd(UFS_HCE));
++		{
++			uint32_t g = 0xffff, r = 0xffff, p = 0xffff, atx = 0xffff, arx = 0xffff, ctx2 = 0xffff, crx = 0xffff;
++
++			/* (2026-12-19) what gear the link runs at after our link startup, then Linux's power-mode change
++			 * to HS (PA_RXGEAR etc, PA_PWRMODE = FAST_MODE rx<<4 | tx; HCS UPMCRS 1 = PWR_LOCAL). */
++			(void)ufs_uic_command(1, 0x1568u << 16, 0, &g);       /* PA_TXGEAR */
++			(void)ufs_uic_command(1, 0x1583u << 16, 0, &r);       /* PA_RXGEAR */
++			(void)ufs_uic_command(1, 0x1571u << 16, 0, &p);       /* PA_PWRMODE */
++			(void)ufs_uic_command(1, 0x1560u << 16, 0, &atx);     /* PA_ACTIVETXDATALANES */
++			(void)ufs_uic_command(1, 0x1580u << 16, 0, &arx);     /* PA_ACTIVERXDATALANES */
++			(void)ufs_uic_command(1, 0x1561u << 16, 0, &ctx2);    /* PA_CONNECTEDTXDATALANES */
++			(void)ufs_uic_command(1, 0x1581u << 16, 0, &crx);     /* PA_CONNECTEDRXDATALANES */
++			say("  UIC DME_GET TXGEAR, RXGEAR", (uint64_t)g << 16 | r);
++			say("  UIC DME_GET PWRMODE", p);
++			say("  UIC DME_GET active lanes TX, RX", (uint64_t)atx << 16 | arx);
++			say("  UIC DME_GET connected lanes TX, RX", (uint64_t)ctx2 << 16 | crx);
++
++			if ((p & 0xf) != 1) {                           /* not FAST_MODE: try HS gear 4, 2 lanes, rate B */
++				uint32_t v2 = 0;
++
++				(void)ufs_uic_command(2, 0x1583u << 16, 4, 0);        /* PA_RXGEAR */
++				(void)ufs_uic_command(2, 0x1580u << 16, 2, 0);        /* PA_ACTIVERXDATALANES */
++				(void)ufs_uic_command(2, 0x1584u << 16, 1, 0);        /* PA_RXTERMINATION */
++				(void)ufs_uic_command(2, 0x1568u << 16, 4, 0);        /* PA_TXGEAR */
++				(void)ufs_uic_command(2, 0x1560u << 16, 2, 0);        /* PA_ACTIVETXDATALANES */
++				(void)ufs_uic_command(2, 0x1569u << 16, 1, 0);        /* PA_TXTERMINATION */
++				(void)ufs_uic_command(2, 0x156Au << 16, 2, 0);        /* PA_HSSERIES = B */
++				(void)ufs_uic_command(2, 0x1571u << 16, 0x11, 0);     /* PA_PWRMODE: FAST rx (1<<4) | tx (1) */
++				from = READ_SYSREG(CNTVCT_EL0);
++				do {
++					v2 = (ufs_rd(UFS_HCS) >> 8) & 7;
++				} while (v2 == 0 && READ_SYSREG(CNTVCT_EL0) - from < ufs_seconds_ticks(1));
++				say("  after PA_PWRMODE: HCS UPMCRS", v2);
++				g = r = p = 0xffff;
++				(void)ufs_uic_command(1, 0x1568u << 16, 0, &g);
++				(void)ufs_uic_command(1, 0x1583u << 16, 0, &r);
++				(void)ufs_uic_command(1, 0x1571u << 16, 0, &p);
++				say("  now TXGEAR, RXGEAR", (uint64_t)g << 16 | r);
++				say("  now PWRMODE", p);
++			}
++		}
++	}
+ 	/* (below 4 GB: the list, the command descriptor, the bounce buffer) */
+ 	at = 0xffffffffULL;
+ 	if (bs_allocate_pages(AllocateMaxAddress, EfiBootServicesData, 1, &at) != EFI_SUCCESS) {
+@@ -1758,7 +1906,14 @@ static void ufs_start(void)
+ 		return;
+ 	}
+ 	ufs_bounce = (uint8_t *)(uintptr_t)at;
++	at = 0xffffffffULL;
++	if (bs_allocate_pages(AllocateMaxAddress, EfiBootServicesData, 1, &at) != EFI_SUCCESS) {
++		return;
++	}
++	uint64_t utmrl = at;                    /* (the task management list: Linux enables both run/stop bits) */
+ 	memset((void *)(uintptr_t)list, 0, PAGE);
++	memset((void *)(uintptr_t)utmrl, 0, PAGE);
++	cache_flush((const void *)(uintptr_t)utmrl, PAGE);
+ 	cache_flush((const void *)(uintptr_t)list, PAGE);
+ 	/* ABL's list out, OpenDuet's in: the list stopped, its address written, started again */
+ 	if (rsr & 1) {
+@@ -1769,7 +1924,16 @@ static void ufs_start(void)
+ 	}
+ 	ufs_wr(UFS_UTRLBA, (uint32_t)list);
+ 	ufs_wr(UFS_UTRLBAU, (uint32_t)(list >> 32));
++	ufs_wr(UFS_UTMRLBA, (uint32_t)utmrl);
++	ufs_wr(UFS_UTMRLBAU, (uint32_t)(utmrl >> 32));
++	{
++		uint64_t from = READ_SYSREG(CNTVCT_EL0);
++		while ((ufs_rd(UFS_HCS) & 0xe) != 0xe && READ_SYSREG(CNTVCT_EL0) - from < ufs_seconds_ticks(1)) {
++		}
++		say("  after the lists: HCS", ufs_rd(UFS_HCS));
++	}
+ 	ufs_wr(UFS_UTRLRSR, 1);
++	ufs_wr(UFS_UTMRLRSR, 1);
+ 	if (ufs_rd(UFS_UTRLBA) != (uint32_t)list || (ufs_rd(UFS_UTRLRSR) & 1) == 0) {
+ 		say("  the controller did not take OpenDuet's list: no storage", ufs_rd(UFS_UTRLBA));
+ 		return;
+diff --git a/boot/opencore/Utilities/tests/test_usb.py b/boot/opencore/Utilities/tests/test_usb.py
+index 009bf2d..1e30b32 100644
+--- a/boot/opencore/Utilities/tests/test_usb.py
++++ b/boot/opencore/Utilities/tests/test_usb.py
+@@ -59,6 +59,8 @@ QUSB_V2 = {'compatible': b'qcom,qusb2phy-v2\0', 'reg-names': b'qusb_phy_base\0ef
+            'qcom,qusb-phy-reg-offset': cells(0x240, 0x1a0, 0x210, 0x230, 0xa8, 0x254, 0x198, 0x27c, 0x280, 0x284, 0x288, 0x28c),
+            'qcom,qusb-phy-init-seq': cells(0x23, 0x210, 0x03, 0x04, 0x7c, 0x18c)}
+ QUSB = {'compatible': b'qcom,qusb2phy\0', 'reg-names': b'qusb_phy_base\0', 'qcom,qusb-phy-init-seq': cells(0xf8, 0x80, 0xb3, 0x84)}
++M31 = {'compatible': b'qcom,usb-m31-eusb2-phy\0',
++       'reg-names': b'eusb2_phy_base\0eud_enable_reg\0eud_detect_reg\0'}
+ SAID_QCOM = 'UDC a600000.dwc3 STATE configured NODE /sys/firmware/devicetree/base/soc/ssusb@a600000/dwc3@a600000\n'
+ 
+ 
+@@ -91,6 +93,17 @@ def snapdragon(chip: str = 'yupik', phy: dict = FEMTO, port: int = 0xA600000, gc
+     return root
+ 
+ 
++def sm8850(phy: dict = M31) -> fdt.Node:
++    """Kaanapali (SM8850): the tcsr clock controller gives its eUSB2 PHY the reference clock."""
++    root = snapdragon('canoe', phy, stream=0x40, gdsc=0x39004)
++    soc = root.find('/soc')
++    soc.child('clock-controller@1fd5044', create=True).props = {
++        'compatible': b'qcom,canoe-tcsrcc\0syscon\0', 'reg': cells(0x1fd5044, 0x1c), 'phandle': cells(0x35)}
++    root.find('/soc/hsphy@88e3000').props.update({
++        'clocks': cells(0x30, 0x1b, 0x35, 2), 'clock-names': b'ref_clk_src\0ref_clk\0'})
++    return root
++
++
+ def dump(folder: Path, root: fdt.Node, said: str = SAID) -> dict:
+     (folder / 'dtb').mkdir()
+     (folder / 'dtb/android.dtb').write_bytes(fdt.to_dtb(root))
+@@ -183,10 +196,38 @@ class Usb(unittest.TestCase):
+             self.assertIn('is not known here', ' '.join(OpenCore.usb_lines(p)))
+ 
+     def test_the_clock_table_is_of_one_kind(self):
+-        for chip, (gdsc, bus, master, sleep, utmi, reset, source) in OcUsbLib.QCOM_CLOCKS.items():
++        for chip, (gdsc, bus, master, sleep, utmi, reset, source, utmi_source, cfg_gdsc) in OcUsbLib.QCOM_CLOCKS.items():
+             with self.subTest(chip):
+-                self.assertTrue(gdsc < master < sleep < utmi < source)
+-                self.assertEqual(len({gdsc, *bus, master, sleep, utmi, utmi + 4, reset, source}), 7 + len(bus))
++                self.assertTrue(gdsc < master < sleep < utmi < utmi_source)
++                self.assertEqual(len({gdsc, *bus, master, sleep, utmi, reset, source, utmi_source}), 7 + len(bus))
++
++    def test_the_sm8850_usb(self):
++        p = self.profile(sm8850(), '')
++        usb = p['usb']
++        self.assertEqual((usb['controller'], usb['base'], usb['iommu'], usb['stream']),
++                         ('DWC3', 0xA600000, 0x15000000, 0x40))
++        steps = usb['steps']
++        # the power domain of the newer ones: up at CFG_GDSCR's bit 16, and bit 11 keeps its flip-flops
++        self.assertEqual(steps[:4], ['change 0x139004 0x1 0x0', 'until 0x139008 0x10000 0x10000',
++                                     'change 0x139004 0x800 0x800', 'wait 50'])
++        # the controller's source is at 0x39034 (its branch at 0x3902c), the UTMI's at 0x3904c
++        self.assertIn('change 0x139038 0x10371f 0x109', steps)
++        self.assertIn('change 0x13904c 0x1 0x1', steps)
++        self.assertIn('change 0x139050 0x10371f 0x1', steps)
++        # the tcsr USB 2 gate comes before the eUSB2 PHY's reset
++        self.assertIn('change 0x1fd505c 0x1 0x1', steps)
++        self.assertLess(steps.index('change 0x1fd505c 0x1 0x1'), steps.index('change 0x112000 0x1 0x1'))
++        # the M31 eUSB2 PHY: its set-up, the 38.4 MHz FSEL, the overrides and the release out of its reset
++        self.assertIn('change 0x88e3094 0x2 0x2', steps)
++        self.assertIn('change 0x88e3054 0x70 0x60', steps)
++        self.assertIn('change 0x88e316c 0xc 0x0', steps)
++        self.assertIn('change 0x88e3094 0x2 0x0', steps)
++        self.assertEqual(steps[-1], 'change 0xa6f8810 0x10100000 0x10100000')
++        self.assertTrue(any('answers adb' in line for line in OpenCore.usb_lines(p)))
++        config = config_of(p)
++        self.assertEqual([e for e in C.check_config(config, kernel=False)[0] if 'Usb' in e], [])
++        head = OcUsbLib.HEAD.unpack_from(OcUsbLib.entry(config['UEFI']['Usb']))
++        self.assertEqual((head[2], *head[4:7]), (2, 0xA600000, 0x15000000, 0x40))
+ 
+     def test_another_controller_is_refused_by_name(self):
+         root = phone()
+diff --git a/device/qcom/sm8xxx.json b/device/qcom/sm8xxx.json
+index 1b0f148..70cd415 100644
+--- a/device/qcom/sm8xxx.json
++++ b/device/qcom/sm8xxx.json
+@@ -1,6 +1,15 @@
+ {
+   "family": "sm8xxx",
+-  "soc_examples": ["sm8150", "sm8250", "sm8350", "sm8450", "sm8550", "sm8650", "sm8750"],
++  "soc_examples": [
++    "sm8150",
++    "sm8250",
++    "sm8350",
++    "sm8450",
++    "sm8550",
++    "sm8650",
++    "sm8750",
++    "sm8850"
++  ],
+   "cpus": 8,
+   "default_defconfig": "qcom_generic",
+   "bootargs": [
+@@ -13,4 +22,4 @@
+     "thermal=0"
+   ],
+   "notes": "Portable Snapdragon 8-series OpenDuet/OpenCore baseline profile."
+-}
++}
+\ No newline at end of file
+diff --git a/device/xiaomi/pandora/board.mk b/device/xiaomi/pandora/board.mk
+new file mode 100644
+index 0000000..f46d42f
+--- /dev/null
++++ b/device/xiaomi/pandora/board.mk
+@@ -0,0 +1,14 @@
++# Board hardware config for Xiaomi 17 Pro (pandora) -- draft
++include device/common/DarwinConfig.mk
++
++TARGET_BOARD_PLATFORM := canoe
++TARGET_BOOTLOADER_BOARD_NAME := pandora
++TARGET_SOC := sm8850
++TARGET_DEVICE_DIR := device/xiaomi/pandora
++TARGET_DEFAULT_DEFCONFIG := qcom_generic
++
++BOARD_BOOTIMG_HEADER_VERSION := 1
++BOARD_KERNEL_PAGESIZE := 4096
++BOARD_FRAMEBUFFER_BASE := 0x0
++BOARD_DISPLAY_WIDTH := 1220
++BOARD_DISPLAY_HEIGHT := 2656
+diff --git a/device/xiaomi/pandora/darwin_pandora.mk b/device/xiaomi/pandora/darwin_pandora.mk
+new file mode 100644
+index 0000000..e58b39e
+--- /dev/null
++++ b/device/xiaomi/pandora/darwin_pandora.mk
+@@ -0,0 +1,7 @@
++# Product makefile for darwin_pandora -- draft
++PRODUCT_NAME := darwin_pandora
++PRODUCT_DEVICE := pandora
++PRODUCT_BRAND := Xiaomi
++PRODUCT_MODEL := Xiaomi 17 Pro
++PRODUCT_MANUFACTURER := Xiaomi
++PRODUCT_DEFAULT_DEFCONFIG := qcom_generic
+diff --git a/device/xiaomi/pandora/product.json b/device/xiaomi/pandora/product.json
+new file mode 100644
+index 0000000..c12ab34
+--- /dev/null
++++ b/device/xiaomi/pandora/product.json
+@@ -0,0 +1,37 @@
++{
++  "codename": "pandora",
++  "vendor": "xiaomi",
++  "title": "Xiaomi 17 Pro",
++  "product": "darwin_pandora",
++  "soc": "sm8850",
++  "soc_family": "sm8xxx",
++  "gpu": "Adreno 840",
++  "cpus": 8,
++  "framebuffer": "0x0",
++  "display": {
++    "width": 1220,
++    "height": 2656
++  },
++  "default_defconfig": "qcom_generic",
++  "boot": {
++    "fastboot_product": "pandora",
++    "header_version": 1,
++    "page": 4096,
++    "ab": true,
++    "dynamic_partitions": true
++  },
++  "bootargs": [
++    "cpus=7", "bootcpu=7", "sb_delay=8", "console_screen=1", "console_scale=2",
++    "launchd_unsecure_cache=1", "thermal=0", "identity=6f75218ed05406cb",
++    "root_apfs=ufs_darwin", "ufs=2", "ufs_write=1", "untethered=1", "var_store=1", "autounlock=0",
++    "touchscreen=1", "buttons=1", "syna_iovdd=1", "gpu=1", "metal=1", "metal_m2v=1", "island=2868",
++    "vbat=1", "scmi_perf=2", "gpu8_speed=9", "gpu8_gmu=5", "cell=1", "soc_ipa_fw=ipa_fws",
++    "nw=1", "nw_pk=1", "bt=2", "adsp=1", "spk=1", "adsp_mic_ios=1", "adsp_quiet=1"
++  ],
++  "apple": {
++    "name": "iPhone 17 Pro",
++    "model": "iPhone18,1",
++    "system": "iOS",
++    "build": "24A446"
++  }
++}
+diff --git a/tools/boards.py b/tools/boards.py
+index bbb3c21..b9c03b0 100755
+--- a/tools/boards.py
++++ b/tools/boards.py
+@@ -93,7 +93,7 @@ SOC_SCHEMA = {
+     'platform': {'io_base': (U64, False), 'io_size': (U64, False), 'gic_dist': (U64, True), 'gic_redist': (U64, True),
+                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
+                  'ufs': (U64, False),
+-                 'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
++                 'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False), 'mpidr': ([int], False),
+                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
+     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
+                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
+@@ -886,6 +886,9 @@ def load(problems=None, files=None):
+         if isinstance(cores, int) and not 1 <= cores <= 8:
+             # (the loader keeps a table of eight cores' MPIDRs, arch/arm64/boot/src/run.c, and DARWIN's boards have eight)
+             problems.add(rel, f'soc.dtsi [platform]: cores is {cores}: one to eight')
++        table = soc.get('platform', {}).get('mpidr')
++        if table and isinstance(cores, int) and len(table) != cores:
++            problems.add(rel, f'soc.dtsi [platform]: mpidr has {len(table)} cores, cores = {cores}')
+         groups = soc.get('cpufreq', {}).get('domain_cores', [])
+         if groups and (not 1 <= len(groups) <= 4 or any(not 1 <= n <= 255 for n in groups)):
+             problems.add(rel, 'soc.dtsi [cpufreq]: domain_cores is one to four groups of at least one core')
+@@ -1278,6 +1281,8 @@ def platforms_text(socs, boards):
+                    f'.cores = {platform["cores"]}', f'.core_shift = {platform["core_shift"]}',
+                    f'.timeout_scale = {platform.get("timeout_scale", 0)}',
+                    f'.small_cores = {platform.get("small_cores", 0):#x}',
++                   *([f'.mpidr = (const uint64_t[]){{ {", ".join(f"{m:#x}" for m in platform["mpidr"])} }}']
++                     if platform.get('mpidr') else []),
+                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
+         own = board.get('storage')
+         if own:

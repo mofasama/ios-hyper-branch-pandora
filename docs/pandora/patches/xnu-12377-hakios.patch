@@ -1,0 +1,2873 @@
+diff --git a/bsd/dev/board/adreno.c b/bsd/dev/board/adreno.c
+index a42d404..b0a1f1f 100644
+--- a/bsd/dev/board/adreno.c
++++ b/bsd/dev/board/adreno.c
+@@ -4048,7 +4048,7 @@ hakios_adreno_minute(void)
+  * count although the register that enables them reads 0; the line counter goes from 0 to 2431,
+  * 429 lines in 1.47 ms. (The first clock is found off again by the next kernel.)
+  */
+-static struct block dispcc = { "dispcc", 0, 0x4000 };                   /* soc: clocks { } dispcc */
++static struct block dispcc = { "dispcc", 0, 0x20000 };                  /* soc: clocks { } dispcc; Kaanapali GDSC 0x9000 / AHB 0x80c4 need 128K */
+ static struct block disp_intf;                                          /* the interface the panel hangs on */
+ #define GCC_DISP_AHB_CBCR       (hakios_board()->clocks.gcc_disp_ahb_cbcr)      /* gcc_disp_ahb_clk */
+ /*
+@@ -4206,6 +4206,11 @@ out:
+  * else written -- and every read after that looks again that the last of them still runs.
+  */
+ static bool scan_ready, scan_video;
++unsigned hakios_display_scan_fail;
++unsigned hakios_display_scan_gdscr;
++unsigned hakios_display_scan_gdscr_cfg;
++unsigned hakios_display_scan_gdscr_after;
++unsigned hakios_display_scan_gdscr_cfg_after;
+ 
+ /*
+  * A video panel (redwood's, display_probe() there: intf1's timing engine on, 476 clocks a line, 2432 lines a refresh at
+@@ -4222,17 +4227,23 @@ hakios_display_scan_video(void)
+ bool
+ hakios_display_scan_start(void)
+ {
+-	uint32_t clock;
++	uint32_t clock, nopower = 0;
+ 
+ 	if (scan_ready) {
+ 		return true;
+ 	}
+-	if (!hakios_board_has(HAKIOS_HAS_DISPLAY_SCAN) || !display_layout_known()) {
++	if (!hakios_board_has(HAKIOS_HAS_DISPLAY_SCAN)) {
++		hakios_display_scan_fail = 1;
++		return false;
++	}
++	if (!display_layout_known()) {
++		hakios_display_scan_fail = 2;
+ 		return false;                   /* (the board does not say where) */
+ 	}
+ 	need(&gcc);
+ 	need(&dispcc);
+ 	if (gcc.base == 0 || dispcc.base == 0) {
++		hakios_display_scan_fail = 3;
+ 		return false;
+ 	}
+ 	clock = rd(gcc.base + GCC_DISP_AHB_CBCR);
+@@ -4240,10 +4251,39 @@ hakios_display_scan_start(void)
+ 		wr(gcc.base + GCC_DISP_AHB_CBCR, clock | CBCR_ENABLE);
+ 		sleep_ms(10);
+ 		if (!(rd(gcc.base + GCC_DISP_AHB_CBCR) & CBCR_ENABLE)) {
++			hakios_display_scan_fail = 4;
+ 			return false;
+ 		}
+ 	}
+-	if (!(rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR) & GDSC_POWER_ON)) {
++	hakios_display_scan_gdscr = rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR);
++	/* (Kaanapali/Kanoe: disp_cc_mdss_core_gdsc is POLL_CFG_GDSCR: power-up complete at CFG_GDSCR bit 16) */
++	hakios_display_scan_gdscr_cfg = rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR + 4);
++	PE_parse_boot_argn("fb_scan_nopower", &nopower, sizeof(nopower));
++	if (!(hakios_display_scan_gdscr & GDSC_POWER_ON) &&
++	    !(hakios_display_scan_gdscr_cfg & (1u << 16)) && nopower == 0) {
++		uint32_t pon = 0, v;
++		PE_parse_boot_argn("fb_scan_power_on", &pon, sizeof(pon));
++		if (pon) {
++			/* Linux gdsc_init + gdsc_enable for dispcc-kaanapali.c's disp_cc_mdss_core_gdsc */
++			v = hakios_display_scan_gdscr;
++			v &= ~((1u << 1) | (1u << 2) | (0xfu << 20) | (0xfu << 16) | (0xfu << 12));
++			v |= (2u << 20) | (2u << 16) | (0xfu << 12);
++			v &= ~1u;
++			wr(dispcc.base + DISPCC_MDSS_CORE_GDSCR, v);
++			for (int i = 0; i < 500; i++) {
++				sleep_us(10);
++				hakios_display_scan_gdscr = rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR);
++				hakios_display_scan_gdscr_cfg = rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR + 4);
++				if ((hakios_display_scan_gdscr & GDSC_POWER_ON) ||
++				    (hakios_display_scan_gdscr_cfg & (1u << 16))) break;
++			}
++		}
++	}
++	hakios_display_scan_gdscr_after = hakios_display_scan_gdscr;
++	hakios_display_scan_gdscr_cfg_after = hakios_display_scan_gdscr_cfg;
++	if (!(hakios_display_scan_gdscr & GDSC_POWER_ON) &&
++	    !(hakios_display_scan_gdscr_cfg & (1u << 16)) && nopower == 0) {
++		hakios_display_scan_fail = 5;
+ 		return false;
+ 	}
+ 	clock = rd(dispcc.base + DISPCC_MDSS_AHB_CBCR);
+@@ -4251,6 +4291,7 @@ hakios_display_scan_start(void)
+ 		wr(dispcc.base + DISPCC_MDSS_AHB_CBCR, clock | CBCR_ENABLE);
+ 		sleep_ms(10);
+ 		if (rd(dispcc.base + DISPCC_MDSS_AHB_CBCR) & CBCR_OFF) {
++			hakios_display_scan_fail = 6;
+ 			return false;
+ 		}
+ 	}
+@@ -4258,6 +4299,7 @@ hakios_display_scan_start(void)
+ 	need(&disp_intf);
+ 	scan_ready = disp_intf.base != 0;
+ 	scan_video = scan_ready && rd(disp_intf.base + INTF_TIMING_ENGINE_EN) != 0;   /* (its own timing: a video panel) */
++	hakios_display_scan_fail = scan_ready ? 0 : 7;
+ 	return scan_ready;
+ }
+ 
+diff --git a/bsd/dev/board/adreno_gen8.c b/bsd/dev/board/adreno_gen8.c
+index 04a0ff3..52b7e16 100644
+--- a/bsd/dev/board/adreno_gen8.c
++++ b/bsd/dev/board/adreno_gen8.c
+@@ -1132,7 +1132,7 @@ rpmh_resource(const char *name, uint16_t *levels, unsigned *level_count)
+ 	if (level_count != NULL) {
+ 		*level_count = 0;
+ 	}
+-	for (unsigned l = 0; address != 0 && levels != NULL && l < length / 2u && l < 16; l++) {
++	for (unsigned l = 0; address != 0 && levels != NULL && l < length / 2u && l < 32; l++) {
+ 		levels[l] = (uint16_t)(data[2 * l] | data[2 * l + 1] << 8);
+ 		if (l > 0 && levels[l] == 0) {
+ 			break;
+@@ -1178,20 +1178,25 @@ struct gpu_speed {
+ 	uint32_t hz, level, bus;
+ };
+ #define GPU_SPEEDS_MAX          16
+-/* popsicle (Adreno 840v2): dt qcom,gpu-pwrlevels-0, bin 0xdd, without 191, 282 and 461 MHz (work/port-gpu8.py) */
+-static struct gpu_speed gpu_speeds[GPU_SPEEDS_MAX] = { { 0, 0, 0 }, { 160000000, 0x32, 1 }, { 222000000, 0x34, 2 },
++/* pandora (Adreno 840v2): Android DT qcom,gpu-pwrlevels-1, bin 0xfc, without 191, 282
++ * and 461 MHz: 160..1200 MHz. Level and bus are the DT's (0xfc) own, not popsicle's
++ * 0xdd table: 222 MHz is bus 1, 1050 MHz bus 9; 1000/1100/1200 need the rail's
++ * 0x180/0x1b0/0x1c0 levels (the 18-level rail is read now, not only 16). */
++static struct gpu_speed gpu_speeds[GPU_SPEEDS_MAX] = { { 0, 0, 0 }, { 160000000, 0x32, 1 }, { 222000000, 0x34, 1 },
+ 	                                               { 342000000, 0x38, 2 }, { 382000000, 0x3c, 2 }, { 422000000, 0x40, 3 },
+-	                                               { 500000000, 0x50, 3 }, { 539000000, 0x60, 3 }, { 578000000, 0x80, 3 },
+-	                                               { 646000000, 0x90, 5 }, { 726000000, 0xc0, 5 }, { 826000000, 0xe0, 7 },
+-	                                               { 902000000, 0x100, 7 }, { 967000000, 0x140, 7 }, { 1050000000, 0x1a0, 11 } };
+-#define GPU_SPEEDS_BASE         15              /* bin 0xdd's fourteen used and "off" */
++	                                               { 500000000, 0x50, 3 }, { 578000000, 0x80, 3 }, { 646000000, 0x90, 5 },
++	                                               { 726000000, 0xc0, 5 }, { 826000000, 0xe0, 7 }, { 902000000, 0x100, 7 },
++	                                               { 1000000000, 0x180, 9 }, { 1050000000, 0x1a0, 9 }, { 1100000000, 0x1b0, 11 },
++	                                               { 1200000000, 0x1c0, 11 } };
++#define GPU_SPEEDS_BASE         16              /* pandora's fifteen used and "off" */
+ static uint32_t gpu_speed_count = GPU_SPEEDS_BASE;
+ #define GPU_SPEEDS              gpu_speed_count
+-/* the speed the 3D core runs at: boot-arg gpu8_speed=N, an index in gpu_speeds (default 10: 726 MHz; 1: 160 MHz) */
++/* the speed the 3D core runs at: boot-arg gpu8_speed=N, an index in gpu_speeds (default 10: 826 MHz; 1: 160 MHz) */
+ static TUNABLE(uint32_t, gpu_speed_index, "gpu8_speed", 10);
+ static const struct {
+ 	uint32_t hz, level;
+-} gmu_speeds[] = { { 0, 0 }, { 475000000, 0x38 }, { 700000000, 0x80 } };   /* popsicle dt (dada: 500/0x40, 650/0x80) */
++} gmu_speeds[] = { { 0, 0 }, { 475000000, 0x38 }, { 575000000, 0x40 },
++			{ 700000000, 0x80 }, { 750000000, 0x100 } };   /* pandora dt qcom,gmu-freq-table: 4 levels */
+ static TUNABLE(uint32_t, gpu_gmu_levels, "gpu8_gmu", 2);
+ #define GMU_SPEEDS_MAX          (sizeof(gmu_speeds) / sizeof(gmu_speeds[0]))
+ #define GMU_SPEEDS              (gpu_gmu_levels >= 1 && gpu_gmu_levels < GMU_SPEEDS_MAX ? gpu_gmu_levels : GMU_SPEEDS_MAX)
+@@ -1213,8 +1218,8 @@ static const struct {
+ 	struct gpu_speed speed[3];
+ } gpu_bins[] = {
+ 	{ 0xdd, 1050, 0, 11, { { 0, 0, 0 } } },                                    /* popsicle dt pwrlevels-0 */
+-	{ 0xfc, 1200, 1, 9, { { 1200000000, 0x1c0, 11 } } },                       /* -1 */
+-	{ 0x111, 1200, 1, 9, { { 1200000000, 0x1c0, 11 } } },                      /* -2 (its top level, 0x1c4, left out) */
++	{ 0xfc, 1200, 0, 11, { { 0, 0, 0 } } },                                    /* pandora table is the base */
++	{ 0x111, 1200, 0, 11, { { 0, 0, 0 } } },                                   /* no extra levels */
+ };
+ static TUNABLE(uint32_t, gpu_bin_on, "gpu8_bin", 0);
+ /*
+@@ -1234,7 +1239,7 @@ gpu_speeds_choose(void)
+ {
+ 	static vm_offset_t qfprom;
+ 	static bool told;
+-	uint16_t gfx[16];
++	uint16_t gfx[32];
+ 	unsigned gfx_n = 0, b = 0, count = GPU_SPEEDS_BASE;
+ 	uint32_t fuse;
+ 
+@@ -1242,7 +1247,7 @@ gpu_speeds_choose(void)
+ 		fuse = gpu_bin_on & 0x1ff;      /* gpu8_bin=BIN: that bin, the fuse not read */
+ 	} else if (!gpu_fuse_on) {
+ 		if (!told) {
+-			say("speed bin: the fuse not read (gpu8_fuse=0): bin 0xdd's levels, to 1050 MHz\n");
++			say("speed bin: the fuse not read (gpu8_fuse=0): pandora 0xfc table, 160..1200 MHz (16 speeds)\n");
+ 		}
+ 		told = true;
+ 		return;
+@@ -1429,7 +1434,7 @@ phase_core_power(void)
+ 	static uint32_t perf[3 + 2 + 3 * GPU_SPEEDS_MAX + 2 + 2 * GMU_SPEEDS_MAX];
+ 	static uint32_t bw[BW_WORDS];
+ 	uint32_t empty[2] = { 0, 0 }, vote[4] = { 0 }, granted = 0, at = 0;
+-	uint16_t gfx[16], mx[16], cx[16], gmxc[16];
++	uint16_t gfx[32], mx[32], cx[32], gmxc[32];
+ 	unsigned gfx_n, mx_n, cx_n, gmxc_n;
+ 
+ 	if (!gmu_runs) {
+@@ -2757,6 +2762,8 @@ preempt_poll(void)
+ 	return false;
+ }
+ 
++static uint32_t gen8_recoveries_run;    /* in this run, never begun again */
++
+ static void
+ preempt_say(void)
+ {
+@@ -2769,6 +2776,7 @@ preempt_say(void)
+ 	    preempt_stat.completed, preempt_stat.faulted, ns / 1000, longest / 1000, preempt_stat.submitted[0],
+ 	    preempt_stat.submitted[1], preempt_stat.full[0], preempt_stat.full[1], cur_ring,
+ 	    preempt_state == PREEMPT_FAULTED ? " (FAULTED: no more switches)" : "");
++	say("gpu: the core recovered %u times in this run so far\n", gen8_recoveries_run);   /* (a line of its own: 192 bytes each) */
+ }
+ 
+ static void
+@@ -3305,13 +3313,149 @@ report_address(const char *what, uint64_t address)
+ 	    entry ? "mapped" : "NOT MAPPED", entry, n);
+ }
+ 
++extern unsigned int ml_phys_read_word(vm_offset_t paddr);
++
++/* a word of the commands the core was given, by its address there (0 where nothing is mapped) */
++static uint32_t
++command_word(uint64_t address)
++{
++	uint32_t at;
++	uint64_t *leaf = space_leaf(&core_space, address, false, &at), entry = leaf != NULL ? leaf[address >> 12 & 0x1ff] : 0;
++
++	return entry & 1 ? ml_phys_read_word((vm_offset_t)((entry & PTE_ADDRESS) + (address & 0xfff))) : 0;
++}
++
++/* words [from, to) of a command buffer, eight a line; lines of nothing but zeros left out */
++static void
++report_words(const char *what, uint64_t address, uint32_t from, uint32_t to)
++{
++	for (from &= ~7u; from < to; from += 8) {
++		uint32_t w[8], any = 0;
++
++		for (uint32_t i = 0; i < 8; i++) {
++			w[i] = command_word(address + 4ull * (from + i));
++			any |= w[i];
++		}
++		if (any != 0) {
++			say("gpu:   %s +%u: %08x %08x %08x %08x %08x %08x %08x %08x\n", what, from, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
++		}
++	}
++}
++
++/*
++ * (2026-12-16) What a pipe of a core that stopped was doing: the commands round the place it had taken its first command buffer to
++ * (REM_SIZE: the words it has not), the second one it was in last, and the shader that one sets up if it is a compute pipeline's. A
++ * buffer's length is in the packet that calls it: the newest in the ring for the first (memory is used again: an older packet can
++ * name the same address with another length), the last before that place for the second. The first REPORT_DUMPS stalls of a run.
++ */
++#define REPORT_DUMPS            4
++#define REPORT_SP_CS_BASE       0xa9b4u            /* a6xx.xml */
++
++static void
++report_commands(const char *pipe, uint64_t ib1, uint32_t rem1, uint64_t ib2, uint32_t rem2, bool whole)
++{
++	const volatile uint32_t *words = (const volatile uint32_t *)core_ring.memory;
++	uint32_t size1 = 0, size2 = 0, at = 0, from = 0;
++	char what[16];
++
++	for (uint32_t n = 4; n < RING_WORDS && size1 == 0; n++) {
++		uint32_t i = (ring_at + RING_WORDS - n) % RING_WORDS;
++
++		if ((words[i] >> 16 & 0x7f) == CP_INDIRECT_BUFFER && words[i] >> 28 == 7 && words[(i + 1) % RING_WORDS] == (uint32_t)ib1 &&
++		    words[(i + 2) % RING_WORDS] == (uint32_t)(ib1 >> 32)) {
++			size1 = words[(i + 3) % RING_WORDS] & 0xfffff;
++		}
++	}
++	if (size1 != 0 && rem1 <= size1) {
++		at = size1 - rem1;
++	}
++	for (uint32_t i = at; ib2 != 0 && i >= 4 && size2 == 0; i--) {
++		uint32_t header = command_word(ib1 + 4ull * (i - 4));
++
++		if ((header >> 16 & 0x7f) == CP_INDIRECT_BUFFER && header >> 28 == 7 && command_word(ib1 + 4ull * (i - 3)) == (uint32_t)ib2 &&
++		    command_word(ib1 + 4ull * (i - 2)) == (uint32_t)(ib2 >> 32)) {
++			size2 = command_word(ib1 + 4ull * (i - 1)) & 0xfffff;
++			from = i - 4;
++		}
++	}
++	say("gpu:   %s: ib1 %#llx of %u words, %u to take; ib2 %#llx of %u, %u to take, called at +%u\n", pipe, ib1, size1, rem1, ib2,
++	    size2, rem2, from);
++	if (size1 != 0) {
++		uint32_t before = whole ? 240 : 24, after = whole ? 40 : 0;
++
++		snprintf(what, sizeof(what), "%s ib1", pipe);
++		report_words(what, ib1, at > before ? at - before : 0, at + after < size1 ? at + after : size1);
++	}
++	/* what was before it in the ring: a pipe that waits for idle at the start of a buffer waits for that one's work */
++	for (uint32_t n = 4, seen = 0; whole && size1 != 0 && at < 260 && n < RING_WORDS && seen < 2; n++) {
++		uint32_t i = (ring_at + RING_WORDS - n) % RING_WORDS, size;
++		uint64_t address;
++
++		if ((words[i] >> 16 & 0x7f) != CP_INDIRECT_BUFFER || words[i] >> 28 != 7) {
++			continue;
++		}
++		address = (uint64_t)words[(i + 2) % RING_WORDS] << 32 | words[(i + 1) % RING_WORDS];
++		size = words[(i + 3) % RING_WORDS] & 0xfffff;
++		if (seen == 0) {
++			seen = address == ib1;
++			continue;
++		}
++		seen = 2;
++		say("gpu:   %s: before it %#llx of %u words\n", pipe, address, size);
++		snprintf(what, sizeof(what), "%s was", pipe);
++		report_words(what, address, size > 320 ? size - 320 : 0, size);
++	}
++	if (whole && ib2 != 0) {
++		uint32_t n = size2 != 0 && size2 < 160 ? size2 : 96;
++		uint64_t shader = 0;
++
++		snprintf(what, sizeof(what), "%s ib2", pipe);
++		report_words(what, ib2, 0, n);
++		for (uint32_t i = 0; i + 2 < n; ) {
++			uint32_t header = command_word(ib2 + 4ull * i), reg = header >> 8 & 0x3ffff, count = header & 0x7f;
++
++			if (header >> 28 == 7 && (header >> 16 & 0x7f) == 0x5c) {      /* CP_CONTEXT_REG_BUNCH: register, value, ... */
++				for (uint32_t k = i + 1; k + 1 < n && k + 1 <= i + (header & 0x3fff); k += 2) {
++					uint32_t r = command_word(ib2 + 4ull * k);
++
++					if (r == REPORT_SP_CS_BASE) {
++						shader |= command_word(ib2 + 4ull * (k + 1));
++					} else if (r == REPORT_SP_CS_BASE + 1) {
++						shader |= (uint64_t)command_word(ib2 + 4ull * (k + 1)) << 32;
++					}
++				}
++				i += (header & 0x3fff) + 1;
++			} else if (header >> 28 == 4) {
++				if (reg <= REPORT_SP_CS_BASE && REPORT_SP_CS_BASE + 1 < reg + count) {
++					shader = (uint64_t)command_word(ib2 + 4ull * (i + 2 + REPORT_SP_CS_BASE - reg)) << 32 |
++					    command_word(ib2 + 4ull * (i + 1 + REPORT_SP_CS_BASE - reg));
++				}
++				i += count + 1;
++			} else if (header >> 28 == 7) {
++				i += (header & 0x3fff) + 1;
++			} else {
++				break;
++			}
++		}
++		if (shader != 0) {
++			say("gpu:   %s: its compute shader at %#llx\n", pipe, shader);
++			snprintf(what, sizeof(what), "%s cs", pipe);
++			report_words(what, shader, 0, 384);
++		}
++	}
++}
++
+ /* the submission each ring stands at, and whose it is; the addresses in the core's hands; the last speed vote */
+ static void
+ report_more(void)
+ {
+ 	uint32_t context = smmu_context(&core_space);
+ 	uint64_t ib1, ib2, now = mach_absolute_time(), ns;
++	static uint32_t dumps;
++	uint32_t rem1, rem2;
+ 
++	dumps++;
++	say("gpu:   busy: %08x %08x, slices %08x %08x\n", G(G8_RBBM_STATUS), G(0x13), G(0x15), G(0x16));   /* a6xx.xml, A8XX */
+ 	for (uint32_t r = 0; preempt_on && r < RINGS; r++) {
+ 		uint32_t done = scratch_word(RING_FENCE_AT(r)), oldest = 0;
+ 		int32_t pid = 0;
+@@ -3335,7 +3479,12 @@ report_more(void)
+ 		ib2 = (uint64_t)G(G8_CP_IB2_BASE + 1) << 32 | G(G8_CP_IB2_BASE);
+ 		say("gpu:   %s: sqe %08x ib2 %#llx rem %u\n", pipe == PIPE_BR ? "BR" : "BV", G(G8_CP_SQE_STATUS_PIPE), ib2,
+ 		    G(G8_CP_IB2_REM_SIZE));
++		rem1 = G(G8_CP_IB1_REM_SIZE);
++		rem2 = G(G8_CP_IB2_REM_SIZE);
+ 		aperture(PIPE_NONE);
++		if (dumps <= REPORT_DUMPS) {
++			report_commands(pipe == PIPE_BR ? "BR" : "BV", ib1, rem1, ib2, rem2, pipe == PIPE_BR);
++		}
+ 		if (ib1 != 0) {
+ 			report_address("ib1", ib1);
+ 		}
+@@ -3442,7 +3591,12 @@ preempt_restart(void)
+ 	return ring_run("take the second ring again (recovery)");
+ }
+ 
+-#define GEN8_RECOVERIES         5
++/*
++ * (2026-12-16) So many, each within a minute of the one before, and the GPU is given up for the run. It was five with less than ten
++ * minutes between them: a core that hung now and then, recovered well each time, would have left the phone without a picture.
++ */
++#define GEN8_RECOVERIES         8
++#define GEN8_RECOVERIES_S       60
+ static uint32_t gen8_recoveries;
+ 
+ static bool
+@@ -3472,10 +3626,10 @@ gen8_gpu_recover(void)
+ 	if (!kept) {
+ 		return false;
+ 	}
+-	/* (so many in a row: ten minutes without one, and the count starts again) */
++	/* (so many in a row: a minute without one, and the count starts again) */
+ 	now = mach_absolute_time();
+ 	absolutetime_to_nanoseconds(now - recovered, &ns);
+-	if (ns >= 600 * NSEC_PER_SEC) {
++	if (ns >= GEN8_RECOVERIES_S * NSEC_PER_SEC) {
+ 		gen8_recoveries = 0;
+ 	}
+ 	recovered = now;
+@@ -3484,6 +3638,7 @@ gen8_gpu_recover(void)
+ 		return false;
+ 	}
+ 	gen8_recoveries++;
++	gen8_recoveries_run++;
+ 	if (preempt_on) {
+ 		lck_mtx_lock(preempt_lock);
+ 	}
+diff --git a/bsd/dev/board/apn.h b/bsd/dev/board/apn.h
+new file mode 100644
+index 0000000..090444c
+--- /dev/null
++++ b/bsd/dev/board/apn.h
+@@ -0,0 +1,136 @@
++/*
++ * Which APN a data session is started with when the modem's default profile is refused (2026-12-16, issue #7). The modem keeps one
++ * list of profiles for every SIM: it is the last SIM's, as Android left it, so after a change of SIM the default one names the other
++ * carrier's APN, and the SIM's own access list refuses it. Tried then, in this order, one at each refusal: the profiles that name
++ * the APN of this SIM's carrier, by their number; that APN by name, in capitals and in small letters (a list may compare them
++ * exactly); every other profile that is for the internet. Then the default one again. No calls to the system: workbench/apn_test.c.
++ */
++#ifndef BOARD_APN_H
++#define BOARD_APN_H
++
++#define APN_PROFILES    16
++
++struct apn_list {
++	unsigned count;
++	struct { uint8_t number; char apn[64]; } profile[APN_PROFILES];
++};
++
++struct apn_choice {
++	uint8_t profile;        /* 0: by name */
++	char    apn[64];
++};
++
++static char
++apn_small(char c)
++{
++	return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
++}
++
++static bool
++apn_same(const char *a, const char *b)
++{
++	while (*a != 0 && apn_small(*a) == apn_small(*b)) {
++		a++;
++		b++;
++	}
++	return apn_small(*a) == apn_small(*b);
++}
++
++/* "cmnet" for a SIM of China Mobile ...: by its ICCID (89 86 and two digits), else by the network; NULL: not in the table */
++static const char *
++apn_of_sim(const char *iccid, int mcc, int mnc)
++{
++	static const struct { uint32_t iccid, mnc; const char *apn; } china[] = {      /* bit n: 8986 + n, MNC n */
++		{ 1u << 0 | 1u << 2 | 1u << 4 | 1u << 7 | 1u << 8, 1u << 0 | 1u << 2 | 1u << 4 | 1u << 7 | 1u << 8, "cmnet" },
++		{ 1u << 1 | 1u << 6 | 1u << 9, 1u << 1 | 1u << 6 | 1u << 9, "3gnet" },
++		{ 1u << 3 | 1u << 5 | 1u << 11, 1u << 3 | 1u << 5 | 1u << 11 | 1u << 12, "ctnet" },
++	};
++
++	if (iccid != NULL && iccid[0] == '8' && iccid[1] == '9' && iccid[2] != 0 && iccid[3] != 0) {
++		if (iccid[2] != '8' || iccid[3] != '6') {
++			return NULL;            /* another country's SIM, wherever it is now */
++		}
++		if (iccid[4] >= '0' && iccid[4] <= '9' && iccid[5] >= '0' && iccid[5] <= '9') {
++			unsigned issuer = (unsigned)(iccid[4] - '0') * 10 + (unsigned)(iccid[5] - '0');
++
++			for (unsigned i = 0; issuer < 32 && i < sizeof(china) / sizeof(china[0]); i++) {
++				if (china[i].iccid & 1u << issuer) {
++					return china[i].apn;
++				}
++			}
++		}
++	}
++	for (unsigned i = 0; mcc == 460 && mnc >= 0 && mnc < 32 && i < sizeof(china) / sizeof(china[0]); i++) {
++		if (china[i].mnc & 1u << mnc) {
++			return china[i].apn;
++		}
++	}
++	return NULL;
++}
++
++/* not for the internet: calls, emergencies, picture messages, the old WAP gateways, the carrier's own */
++static bool
++apn_special(const char *apn)
++{
++	static const char *const words[] = { "ims", "sos", "emerg", "mms", "wap", "xcap", "admin", "supl", "fota" };
++
++	if (apn[0] == 0) {
++		return true;
++	}
++	for (unsigned w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
++		for (const char *at = apn; *at != 0; at++) {
++			unsigned n = 0;
++
++			while (words[w][n] != 0 && apn_small(at[n]) == words[w][n]) {
++				n++;
++			}
++			if (words[w][n] == 0) {
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++/* the TURN-th choice (from 0) after the default profile; false: there are no more */
++static bool
++apn_choose(const struct apn_list *list, const char *iccid, int mcc, int mnc, unsigned turn, struct apn_choice *out)
++{
++	const char *own = apn_of_sim(iccid, mcc, mnc);
++
++	bzero(out, sizeof(*out));
++	for (unsigned pass = 0; pass < 3; pass++) {
++		if (pass == 1) {
++			for (unsigned small = 0; own != NULL && small < 2; small++) {
++				if (turn-- == 0) {
++					for (unsigned i = 0; own[i] != 0; i++) {
++						out->apn[i] = !small && own[i] >= 'a' && own[i] <= 'z' ? (char)(own[i] - 32) : own[i];
++					}
++					return true;
++				}
++			}
++			continue;
++		}
++		for (unsigned i = 0; i < list->count && i < APN_PROFILES; i++) {
++			const char *apn = list->profile[i].apn;
++			bool mine = own != NULL && apn_same(apn, own);
++
++			if ((pass == 0 ? mine : !mine && !apn_special(apn)) && turn-- == 0) {
++				out->profile = list->profile[i].number;
++				strlcpy(out->apn, apn, sizeof(out->apn));
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++/* is it the APN that was refused? (QMI WDS's verbose reason: type 3 call manager, 1042 the SIM's access list; type 6 the
++ * network's own: 8 barred, 27 unknown APN, 29 authentication, 32 / 33 not supported / not subscribed) */
++static bool
++apn_refused(unsigned type, unsigned reason)
++{
++	return (type == 3 && reason == 1042) ||
++	    (type == 6 && (reason == 8 || reason == 27 || reason == 29 || reason == 32 || reason == 33));
++}
++#endif
+diff --git a/bsd/dev/board/cell.c b/bsd/dev/board/cell.c
+index 8a9fa83..c110b21 100644
+--- a/bsd/dev/board/cell.c
++++ b/bsd/dev/board/cell.c
+@@ -513,7 +513,7 @@ cell_poll(void)
+ 			printf("cell: rings: %s\n", rings);
+ 			{
+ 				extern void hakios_cell_nas_summary(char *, size_t);
+-				char nas_line[200];
++				char nas_line[360];
+ 
+ 				hakios_cell_nas_summary(nas_line, sizeof(nas_line));
+ 				printf("cell: %s\n", nas_line);
+diff --git a/bsd/dev/board/cs35l43.c b/bsd/dev/board/cs35l43.c
+index e61a144..3d17291 100644
+--- a/bsd/dev/board/cs35l43.c
++++ b/bsd/dev/board/cs35l43.c
+@@ -1,3 +1,4 @@
++int hakios_cs35l43_clock_6144;
+ /*
+  * The speakers of the Xiaomi 17 Pro Max (popsicle): their two amplifiers, Cirrus Logic CS35L43s. Every address below
+  * belongs to this phone, and nothing here is touched unless hakios.adsp.c's adsp_play=2 asks for it.
+@@ -567,12 +568,13 @@ hakios_cs35l43_prepare(uint32_t gain)
+ 		reg_update(a, CS35L43_GLOBAL_SAMPLE_RATE, 0x1f, 0x03);
+ 		/* the PLL from the bit clock (cs35l43_pll_config: open loop, frequency, reference off, source, closed, on) */
+ 		reg_update(a, CS35L43_REFCLK_INPUT, 1u << 11, 1u << 11);
+-		reg_update(a, CS35L43_REFCLK_INPUT, 0x3fu << 5, 0x28u << 5);
++		reg_update(a, CS35L43_REFCLK_INPUT, 0x3fu << 5, (hakios_cs35l43_clock_6144 ? 0x28u : 0x21u) << 5);   /* (2026-12-18) 3.072 MHz bit clock (data-a-live) */
+ 		reg_update(a, CS35L43_REFCLK_INPUT, 1u << 4, 0);
+ 		reg_update(a, CS35L43_REFCLK_INPUT, 0x7, 0);
+ 		reg_update(a, CS35L43_REFCLK_INPUT, 1u << 11, 0);
+ 		reg_update(a, CS35L43_REFCLK_INPUT, 1u << 4, 1u << 4);
+-		reg_write(a, CS35L43_FS_MON_0, 18 | 33u << 12);
++		reg_write(a, CS35L43_FS_MON_0, hakios_cs35l43_clock_6144 ? (18 | 33u << 12) : 0x3c024u);   /* (2026-12-18) Android's FS_MON for 3.072 MHz */
++		reg_update(a, CS35L43_REFCLK_INPUT, 1u << 16, 0);
+ 		reg_update(a, CS35L43_AMP_GAIN, 0x1fu << 5, MIN(gain, 20u) << 5);
+ 		/* the volume at its lowest, the soft ramp 4 ms */
+ 		reg_update(a, CS35L43_AMP_CTRL, 0x7ffu << 3 | 7u, CS35L43_VOLUME_LOWEST << 3 | 4u);
+diff --git a/bsd/dev/board/mpss.c b/bsd/dev/board/mpss.c
+index 798e090..3d457a3 100644
+--- a/bsd/dev/board/mpss.c
++++ b/bsd/dev/board/mpss.c
+@@ -85,6 +85,7 @@
+ #include "cache.h"
+ #include <sys/board/ipa.h>
+ #include <sys/board/nas.h>
++#include "apn.h"
+ #include <sys/board/qrtr.h>
+ #include <sys/sysctl.h>
+ #include <sys/conf.h>                   /* (2026-11-17) /dev/hakios-sms */
+@@ -1192,8 +1193,87 @@ static uint32_t pas_mpss = PAS_MPSS_DEFAULT;
+  * system undoes and the reading of the small image's memory below does not; and it is there only
+  * once the root is mounted, so only modem=1, which waits for that on its own thread, finds it so.
+  */
++
++#define HAKIOS_FW_BLOB_OFFSET (1500000ull * 4096ull)
++#define HAKIOS_FW_BLOB_MAGIC  "HKFWBLOB"
++
++struct hakios_fwblob_header {
++	char magic[8];
++	uint32_t version;
++	uint32_t count;
++	uint32_t entry_size;
++	uint32_t reserved;
++	uint64_t total;
++};
++
++struct hakios_fwblob_entry {
++	char name[256];
++	uint64_t offset;
++	uint64_t size;
++};
++
++/*
++ * Firmware that does not fit in the boot payload: a blob in unused blocks of the darwin partition,
++ * after the system image and before the writable data part. Read through the UFS driver (the same
++ * reader the modem's file systems use); no file system is involved. Its format is tools/make_fwblob.py.
++ */
++const uint8_t *
++hakios_fwblob_file(const char *name, uint64_t *size)
++{
++	struct hakios_fwblob_header header;
++	struct hakios_fwblob_entry *entries;
++	uint64_t table_size;
++	uint32_t i;
++	int error;
++
++	error = hakios_ufs_read_partition("darwin", HAKIOS_FW_BLOB_OFFSET, (uint8_t *)&header, sizeof header, NULL);
++	if (error != 0 || memcmp(header.magic, HAKIOS_FW_BLOB_MAGIC, 8) != 0 || header.version != 1 ||
++	    header.entry_size != sizeof(struct hakios_fwblob_entry) || header.count == 0 || header.count > 4096 ||
++	    header.total > 256u * 1024 * 1024) {
++		return NULL;
++	}
++	table_size = (uint64_t)header.count * sizeof *entries;
++	entries = kalloc_data(table_size, Z_WAITOK);
++	if (entries == NULL) {
++		return NULL;
++	}
++	error = hakios_ufs_read_partition("darwin", HAKIOS_FW_BLOB_OFFSET + sizeof header, (uint8_t *)entries, table_size, NULL);
++	if (error != 0) {
++		kfree_data(entries, table_size);
++		return NULL;
++	}
++	for (i = 0; i < header.count; i++) {
++		uint64_t len;
++		uint8_t *data;
++
++		if (strncmp(entries[i].name, name, sizeof entries[i].name) != 0) {
++			continue;
++		}
++		len = entries[i].size;
++		if (len == 0 || len > 128u * 1024 * 1024 || entries[i].offset < sizeof header + table_size ||
++		    entries[i].offset > header.total || len > header.total - entries[i].offset) {
++			break;
++		}
++		data = kalloc_data(len, Z_WAITOK);
++		if (data == NULL) {
++			break;
++		}
++		error = hakios_ufs_read_partition("darwin", HAKIOS_FW_BLOB_OFFSET + entries[i].offset, data, len, NULL);
++		kfree_data(entries, table_size);
++		if (error != 0) {
++			kfree_data(data, len);
++			return NULL;
++		}
++		*size = len;
++		printf("mpss: fwblob: %s: %llu bytes\n", name, (unsigned long long)len);
++		return data;
++	}
++	kfree_data(entries, table_size);
++	return NULL;
++}
++
+ static const uint8_t *
+-root_file(const char *name, uint64_t *size)
++root_file_vfs(const char *name, uint64_t *size)
+ {
+ 	char path[256];
+ 	vfs_context_t context = vfs_context_kernel();
+@@ -1233,6 +1313,15 @@ root_file(const char *name, uint64_t *size)
+ 	return data;
+ }
+ 
++static const uint8_t *
++root_file(const char *name, uint64_t *size)
++{
++	const uint8_t *data = root_file_vfs(name, size);
++
++	return data != NULL ? data : hakios_fwblob_file(name, size);
++}
++
++
+ /*
+  * A file of fw/ in the small image (MODEM=1 userland/build.sh puts fw-modem/ there), else of /fw on the root (above).
+  * *ours: the size of the memory to give back once the file is written, the file's own (root_file()); 0 for one of the
+@@ -4202,6 +4291,7 @@ hakios_mpss_qrtr(void)
+ /* ---- the link's thread ----------------------------------------------------------------------------- */
+ 
+ static volatile bool link_wanted, link_runs;
++static volatile bool modem_dead;          /* (2026-12-16) it crashed: until the next boot nothing is asked of it (nas_thread()) */
+ 
+ /* Everything the modem says once it runs: its SMP2P item, its queue, and from that the datagrams, handed on from here. */
+ static void
+@@ -4247,6 +4337,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+ 				gave_up = true;
+ 				printf("mpss: link: THE MODEM SAYS IT HAS GIVEN UP (\"slave-kernel\" = %#x)\n", dsp_state(&words));
+ 				show_crash_reason();
++				modem_dead = true;
+ 			}
+ 		}
+ 		for (;;) {
+@@ -6409,6 +6500,12 @@ radio_name(uint8_t radio)
+ }
+ 
+ static void wds_advance(void);
++static volatile bool sim_absent;          /* no card in any slot (slot_watch()) */
++/* (2026-12-16, issue #7) no card, or the modem crashed: there is nothing to search with (components/cellular/cellular.m: still,
++ * empty bars instead of the searching ones) */
++static int cellular_no_service;
++SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_no_service, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_no_service, 0,
++    "1: no SIM in any slot, or the modem crashed");
+ static volatile bool wds_registered;      /* NAS says the modem is registered (set by nas_changed) */
+ static void probe_dump(const char *who, const uint8_t *m, size_t length);
+ 
+@@ -6416,7 +6513,12 @@ static void probe_dump(const char *who, const uint8_t *m, size_t length);
+ static void
+ nas_changed(__unused void *context, const struct hakios_nas_state *state)
+ {
++	static const struct hakios_nas_state no_sim;
++
+ 	nas_changes++;
++	if (sim_absent) {
++		state = &no_sim;        /* (2026-12-16, issue #7) no card: no bars, name or 5G, whatever NAS said last */
++	}
+ 	cellular_registered = state->registered;
+ 	snprintf(cellular_operator, sizeof(cellular_operator), "%s", state->registered ? state->operator_name : "");
+ 	cellular_mcc = state->registered ? state->mcc : 0;
+@@ -6470,10 +6572,12 @@ void hakios_cell_nas_summary(char *out, size_t size);
+ void
+ hakios_cell_nas_summary(char *out, size_t size)
+ {
+-	snprintf(out, size, "NAS %s%s, %s %d dBm, %d bars, network \"%s\", %u changes, asked %u answered %u, data session %s",
++	snprintf(out, size, "NAS %s%s, %s %d dBm, %d bars, network \"%s\", %u changes, asked %u answered %u, data session %s; 5G on this "
++	    "cell %u, kept from it %u (255: not told); SIM %s%s",
+ 	    nas_opened ? "" : "(closed) ", nas.connected ? (cellular_registered ? "registered" : "NOT REGISTERED") : "NOT THERE",
+ 	    radio_name((uint8_t)cellular_radio), cellular_dbm, cellular_bars, cellular_operator, nas_changes, nas_polls, nas.answers,
+-	    wds_registered ? "allowed" : "not allowed");
++	    wds_registered ? "allowed" : "not allowed", hakios_nas_nr_available, hakios_nas_nr_restricted, sim_absent ? "out" : "in",
++	    modem_dead ? "; THE MODEM CRASHED" : "");
+ }
+ 
+ /* A datagram for our DMS port: the answer to our one question. From the link's thread. */
+@@ -6814,6 +6918,7 @@ static bool keep;                       /* (defined below: the DSP and the link
+ #define QMI_WDS                 0x01
+ #define WDS_START_NETWORK_INTERFACE 0x0020
+ #define WDS_STOP_NETWORK_INTERFACE 0x0021
++#define WDS_PACKET_SERVICE_STATUS 0x0022        /* indication: TLV 0x01, 1 = disconnected, 2 = connected */
+ #define WDS_GET_CURRENT_SETTINGS 0x002d
+ #define WDS_BIND_MUX_DATA_PORT  0x00a2
+ #define WDS_SET_IP_FAMILY       0x004d
+@@ -6833,7 +6938,21 @@ static volatile bool wds_bind_sent, wds_start_pending;
+ static uint64_t wds_last_try;           /* when the bind or the session was last sent, for the retry */
+ static uint32_t wds_handle;
+ static void wds_send_start(void);
++/*
++ * (2026-12-16, issue #7) the default profile refused because of its APN (apn.h: why, and what is tried then): the modem's list is
++ * read, and each later start takes the next choice, until one is accepted. That one is kept; another SIM begins at the default.
++ */
++#define WDS_GET_PROFILE_LIST    0x002a
++#define WDS_PROFILE_SETTINGS    0x002b
++static struct apn_list apn_list;
++static unsigned apn_turn;               /* 0: the default profile; n: choice n - 1 */
++static unsigned apn_read;               /* profiles of the list whose APN has been answered */
++static uint64_t apn_asked_at;           /* the list is being read since then (0: not, or done) */
++static void apn_ask_list(void);
++static void apn_ask_next(void);
++static void apn_next(void);
+ static void data_session_stop(const char *why);
++static bool data_restart;               /* the data session to be started again (mobile data on, airplane mode off, ended by the network) */
+ 
+ /*
+  * Before the session, the modem is told where its data goes and how it is framed, in the order
+@@ -6991,8 +7110,18 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
+ 	}
+ 	probe_dump("wds", m, length);
+ 	message = (uint16_t)(m[3] | m[4] << 8);
+-	if (m[0] == 2 && message == WDS_START_NETWORK_INTERFACE) {
+-		uint32_t result = ~0u, error = ~0u, reason = ~0u;
++	if (m[0] == 4 && message == WDS_PACKET_SERVICE_STATUS && (v = qmi_tlv(m, length, 0x01, &size)) != NULL && size >= 1 &&
++	    v[0] == 1 && (wds_up || cellular_data)) {
++		/*
++		 * (2026-12-16, issue #7) The network, or the SIM taken out, ended the session. Not looked at before: en1 stayed up
++		 * with the old address and mobile data was dead until the next boot. Let go of, and started again once registered
++		 * (cellular_mode_apply(), every 2 s). Our own stop has cleared both flags before its indication comes.
++		 */
++		wds_handle = 0;         /* (it is gone: nothing to ask the modem to stop) */
++		data_session_stop("ended by the network or the modem");
++		data_restart = data_wanted();
++	} else if (m[0] == 2 && message == WDS_START_NETWORK_INTERFACE) {
++		uint32_t result = ~0u, error = ~0u, reason = ~0u, verbose_type = 0, verbose = 0;
+ 
+ 		if ((v = qmi_tlv(m, length, 2, &size)) != NULL && size >= 4) {
+ 			result = (uint32_t)(v[0] | v[1] << 8);
+@@ -7001,6 +7130,10 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
+ 		if ((v = qmi_tlv(m, length, 0x10, &size)) != NULL && size >= 2) {
+ 			reason = (uint32_t)(v[0] | v[1] << 8);
+ 		}
++		if ((v = qmi_tlv(m, length, 0x11, &size)) != NULL && size >= 4) {
++			verbose_type = (uint32_t)(v[0] | v[1] << 8);
++			verbose = (uint32_t)(v[2] | v[3] << 8);
++		}
+ 		if (result == 0 && (v = qmi_tlv(m, length, 0x01, &size)) != NULL && size >= 4) {
+ 			uint8_t ask[14] = { 0, 0x42, 0, WDS_GET_CURRENT_SETTINGS & 0xff, WDS_GET_CURRENT_SETTINGS >> 8, 7, 0, 0x10, 4, 0,
+ 					    0x10, 0xa3, 0, 0 };      /* DNS, the address, the gateway, the MTU, the IP family */
+@@ -7016,11 +7149,46 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
+ 			tell("mpss: wds: THE DATA SESSION IS STARTED (handle %#x); its settings asked for\n", wds_handle);
+ 			qrtr_send(wds_port, wds_node, wds_port_number, ask, sizeof(ask));
+ 		} else {
+-			tell("mpss: wds: the data session is refused for now: result %u, error %u%s, call end reason %u (will retry)\n",
+-			    result, error, error == 70 ? " (invalid operation: the packet domain is not attached yet)" : "", reason);
++			tell("mpss: wds: the data session is refused for now: result %u, error %u%s, call end reason %u (type %u, %u) (will "
++			    "retry)\n", result, error, error == 70 ? " (invalid operation: the packet domain is not attached yet)" : "", reason,
++			    verbose_type, verbose);
++			if (apn_refused(verbose_type, verbose) && !PE_parse_boot_argn("modem_apn", &(char[64]){ 0 }, 64)) {
++				if (apn_turn == 0) {
++					apn_ask_list();
++				}
++				apn_next();
++			}
+ 			wds_start_pending = false;      /* retried by wds_advance() after a few seconds */
+ 			wds_last_try = now_us();
+ 		}
++	} else if (m[0] == 2 && message == WDS_GET_PROFILE_LIST) {
++		/* {count, then for each: type, number, the length of its name, the name} */
++		bzero(&apn_list, sizeof(apn_list));
++		apn_read = 0;
++		if ((v = qmi_tlv(m, length, 0x01, &size)) != NULL && size >= 1) {
++			unsigned at = 1;
++
++			for (unsigned i = 0; i < v[0] && at + 3 <= size && apn_list.count < APN_PROFILES; i++) {
++				if (v[at] == 0) {       /* 3GPP */
++					apn_list.profile[apn_list.count++].number = v[at + 1];
++				}
++				at += 3u + v[at + 2];
++			}
++		}
++		tell("mpss: wds: the modem has %u data profiles\n", apn_list.count);
++		apn_ask_next();
++	} else if (m[0] == 2 && message == WDS_PROFILE_SETTINGS) {
++		if (apn_read < apn_list.count) {
++			char *apn = apn_list.profile[apn_read].apn;
++
++			if ((v = qmi_tlv(m, length, 0x14, &size)) != NULL && size < sizeof(apn_list.profile[0].apn)) {
++				memcpy(apn, v, size);
++				apn[size] = 0;
++			}
++			tell("mpss: wds: profile %u: APN \"%s\"\n", apn_list.profile[apn_read].number, apn);
++			apn_read++;
++		}
++		apn_ask_next();
+ 	} else if (m[0] == 2 && message == WDS_BIND_MUX_DATA_PORT) {
+ 		uint32_t result = ~0u, error = ~0u;
+ 
+@@ -7189,6 +7357,9 @@ wds_advance(void)
+ 	if (!data_wanted()) {
+ 		return;                 /* (2026-12-15) mobile data off or airplane mode (kern.hakios.cellular_mode) */
+ 	}
++	if (apn_asked_at != 0 && now_us() - apn_asked_at < 10000000ull) {
++		return;                 /* (the list of profiles is being read; without an answer: by the carrier's name alone) */
++	}
+ 	if (wds_registered && !wds_start_pending && now_us() - wds_last_try >= WDS_RETRY_US) {
+ 		if (__atomic_exchange_n(&wds_start_pending, true, __ATOMIC_SEQ_CST)) {
+ 			return;                 /* (the other thread is starting it) */
+@@ -7204,6 +7375,7 @@ wds_send_start(void)
+ 	uint8_t request[7 + 4 + 3 + 100];
+ 	unsigned at = 7;
+ 	char apn[64] = "";
++	struct apn_choice choice = { 0 };
+ 
+ 	if (wds_port == NULL || wds_port_number == 0) {
+ 		return;
+@@ -7217,12 +7389,63 @@ wds_send_start(void)
+ 		request[at++] = 0x14; request[at++] = (uint8_t)n; request[at++] = 0;
+ 		memcpy(request + at, apn, n);
+ 		at += n;
++	} else if (apn_turn != 0) {
++		if (!apn_choose(&apn_list, cellular_iccid, cellular_mcc, cellular_mnc, apn_turn - 1, &choice)) {
++			apn_turn = 0;           /* all refused: from the default profile again */
++		} else if (choice.profile != 0) {
++			request[at++] = 0x31; request[at++] = 1; request[at++] = 0; request[at++] = choice.profile;
++		} else {
++			size_t n = strlen(choice.apn);
++
++			request[at++] = 0x14; request[at++] = (uint8_t)n; request[at++] = 0;
++			memcpy(request + at, choice.apn, n);
++			at += n;
++		}
+ 	}
+ 	request[5] = (uint8_t)(at - 7); request[6] = (uint8_t)((at - 7) >> 8);
+-	tell("mpss: wds: about to start the data session (IPv4, %s%s)\n", apn[0] ? "APN " : "the default profile", apn);
++	if (apn_turn != 0) {
++		tell("mpss: wds: about to start the data session (IPv4, choice %u: profile %u, APN \"%s\")\n", apn_turn, choice.profile, choice.apn);
++	} else {
++		tell("mpss: wds: about to start the data session (IPv4, %s%s)\n", apn[0] ? "APN " : "the default profile", apn);
++	}
+ 	qrtr_send(wds_port, wds_node, wds_port_number, request, at);
+ }
+ 
++/* the modem's list of 3GPP profiles, then each one's settings, one after the other (wds_receive()) */
++static void
++apn_ask_list(void)
++{
++	uint8_t ask[11] = { 0, 0x48, 0, WDS_GET_PROFILE_LIST & 0xff, WDS_GET_PROFILE_LIST >> 8, 4, 0, 0x10, 1, 0, 0 };
++
++	bzero(&apn_list, sizeof(apn_list));
++	apn_read = 0;
++	apn_asked_at = now_us();
++	if (qrtr_send(wds_port, wds_node, wds_port_number, ask, sizeof(ask)) != 0) {
++		apn_asked_at = 0;
++	}
++}
++
++static void
++apn_ask_next(void)
++{
++	uint8_t ask[12] = { 0, 0x49, 0, WDS_PROFILE_SETTINGS & 0xff, WDS_PROFILE_SETTINGS >> 8, 5, 0, 0x01, 2, 0, 0, 0 };
++
++	if (apn_read >= apn_list.count) {
++		apn_asked_at = 0;       /* all read */
++		return;
++	}
++	ask[11] = apn_list.profile[apn_read].number;
++	if (qrtr_send(wds_port, wds_node, wds_port_number, ask, sizeof(ask)) != 0) {
++		apn_asked_at = 0;
++	}
++}
++
++static void
++apn_next(void)
++{
++	apn_turn++;             /* (past the last choice: wds_send_start() goes back to the default profile) */
++}
++
+ static void
+ wds_close(void)
+ {
+@@ -7364,6 +7587,8 @@ uim_slot_status(const uint8_t *m, size_t length)
+ {
+ 	uint16_t size = 0;
+ 	const uint8_t *v;
++	static unsigned without_eid;
++
+ 	if ((v = qmi_tlv(m, length, 0x10, &size)) != NULL && size >= 1) {
+ 		unsigned at = 1;
+ 
+@@ -7398,7 +7623,7 @@ uim_slot_status(const uint8_t *m, size_t length)
+ 			at += 1 + n;
+ 		}
+ 	}
+-	if (cellular_eid[0] == 0) {
++	if (cellular_eid[0] == 0 && without_eid++ < 6) {
+ 		tell("mpss: uim: slot status answered: %s EID\n", qmi_tlv(m, length, 0x12, &size) != NULL ? "no readable" : "no");
+ 	}
+ }
+@@ -7635,6 +7860,99 @@ uim_ask_slots(void)
+ 	(void)qrtr_send(uim_port, uim_node, uim_port_number, question, sizeof(question));
+ }
+ 
++/*
++ * (2026-12-16, issue #7) The SIM taken out while iOS runs: the status bar kept the bars, the carrier and 5G. The slot status is
++ * asked every 5 s on a port of its own (uim_port is open only while the SIM is being set up); no card in any slot, twice in a
++ * row, and what NAS said last is no longer shown (nas_changed()). The card back: shown again as NAS says, and
++ * nas_keep_registered() does the SIM's steps again if the modem does not register by itself. modem_slot_watch_off=1: not.
++ */
++static struct hakios_qrtr_port *slot_port;
++static uint32_t slot_node, slot_port_number, slot_questions;
++
++static void
++slot_receive(__unused void *context, uint32_t node, uint32_t port, const void *data, size_t length)
++{
++	const uint8_t *m = data, *v;
++	uint16_t size = 0;
++	unsigned at = 1, present = 0, absent = 0;
++	static unsigned empty;
++
++	if (length < 7 || node != slot_node || port != slot_port_number || m[0] != 2 || (m[3] | m[4] << 8) != UIM_GET_SLOT_STATUS ||
++	    (v = qmi_tlv(m, length, 0x10, &size)) == NULL || size < 1) {
++		return;
++	}
++	for (unsigned slot = 0; slot < v[0] && at + 10 <= size; slot++) {
++		uint32_t card = (uint32_t)(v[at] | v[at + 1] << 8 | v[at + 2] << 16 | (uint32_t)v[at + 3] << 24);
++
++		present += card == 2;
++		absent += card == 1;
++		at += 10 + v[at + 9];
++	}
++	empty = present == 0 && absent != 0 ? empty + 1 : 0;
++	if (present != 0) {
++		uim_slot_status(m, length);     /* (the ICCID of a card put in later) */
++	}
++	if (sim_absent ? present == 0 : empty < 2) {
++		return;
++	}
++	sim_absent = !sim_absent;
++	cellular_no_service = sim_absent || modem_dead;
++	if (sim_absent) {
++		apn_turn = 0;                   /* (and its own APN: the default profile first) */
++		cellular_iccid[0] = 0;          /* (the next card has its own) */
++	}
++	tell("mpss: uim: THE SIM IS %s\n", sim_absent ? "GONE: no bars, carrier or 5G shown" : "BACK");
++	nas_changed(NULL, &nas.state);
++}
++
++static void
++slot_server(__unused void *context, bool arrived, uint32_t service, __unused uint32_t version, __unused uint32_t instance, uint32_t node,
++    uint32_t port)
++{
++	if (service != QMI_UIM) {
++		return;
++	}
++	if (arrived) {
++		slot_node = node;
++		slot_port_number = port;
++	} else if (node == slot_node && port == slot_port_number) {
++		slot_node = slot_port_number = 0;
++	}
++}
++
++/* on the NAS thread, every turn */
++static void
++slot_watch(void)
++{
++	static uint64_t asked_at;
++	uint8_t question[7] = { 0, 0x48, 0, UIM_GET_SLOT_STATUS & 0xff, UIM_GET_SLOT_STATUS >> 8, 0, 0 };
++	uint64_t now = now_us();
++
++	if (option("modem_slot_watch_off") || (asked_at != 0 && now - asked_at < 5000000ull)) {
++		return;
++	}
++	asked_at = now;
++	if (slot_port == NULL) {
++		slot_port = qrtr_open(slot_receive, slot_server, NULL);
++		if (slot_port != NULL) {
++			qrtr_lookup(slot_port, QMI_UIM, 0, 0);
++		}
++	} else if (slot_port_number != 0) {
++		slot_questions += qrtr_send(slot_port, slot_node, slot_port_number, question, sizeof(question)) == 0;
++	}
++}
++
++static void
++slot_watch_close(void)
++{
++	if (slot_port != NULL) {
++		qrtr_close(slot_port);
++		slot_port = NULL;
++	}
++	slot_node = slot_port_number = 0;
++	sim_absent = false;
++}
++
+ /* The three questions, sent; the answers come to uim_receive() and nas2_receive(). */
+ static void
+ sim_probe(void)
+@@ -8507,19 +8825,6 @@ ipv6_text(char *out, size_t n, const uint8_t *a)
+ 	}
+ }
+ 
+-/* two APN names alike, case left aside (APNs are case-insensitive) */
+-static bool
+-apn_same(const char *a, const char *b)
+-{
+-	for (; *a != 0 && *b != 0; a++, b++) {
+-		char x = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a, y = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+-
+-		if (x != y) {
+-			return false;
+-		}
+-	}
+-	return *a == *b;
+-}
+ 
+ /*
+  * Start Network Interface for the IMS PDN: IPv6, and profile 3 (the captured Swiss flow) or the APN the modem asked for by
+@@ -10798,6 +11103,11 @@ nas_keep_registered(void)
+ 		tries = 0;
+ 		return;
+ 	}
++	if (sim_absent) {
++		lost_at = 0;            /* (2026-12-16) nothing to register with; from the card's return on, as a lost one */
++		tries = 0;
++		return;
++	}
+ 	if (lost_at == 0) {
+ 		lost_at = now;
+ 		return;
+@@ -10846,7 +11156,6 @@ nas_keep_registered(void)
+  * the modem's answers, which the link's thread brings. A step the modem refuses is tried again after 5 s.
+  */
+ static uint64_t mode_retry_at;
+-static bool data_restart;               /* the data session to be started again (mobile data on, airplane mode off) */
+ 
+ static bool
+ cellular_mode_pending(void)
+@@ -10937,10 +11246,37 @@ static void
+ nas_thread(__unused void *parameter, __unused wait_result_t result)
+ {
+ 	while (nas_wanted) {
++		if (modem_dead) {
++			static bool shown;
++
++			/* (2026-12-16) bars, carrier and en1 of before the crash stayed, and every question waited 5 s for nothing */
++			if (!shown) {
++				char text[257];
++				uint32_t size = 0, at = smem_item(ITEM_CRASH_REASON, &size);
++
++				shown = true;
++				bzero(text, sizeof(text));
++				if (at != 0 && size != 0) {
++					smem_peek(at, text, size < sizeof(text) - 1 ? size : sizeof(text) - 1);
++					printable(text, sizeof(text), text, sizeof(text));
++				}
++				/* (a line that starts so is kept whatever the log loses: loader_keep_wanted()) */
++				tell("hakios: crash of the modem at %llu s: \"%s\" (SIM %s, slots asked %u times, NAS %u); no service until the next "
++				    "boot\n", now_us() / 1000000ull, text, sim_absent ? "out" : "in", slot_questions, nas_polls);
++				wds_handle = 0;
++				data_session_stop("the modem crashed");
++				cellular_no_service = 1;        /* (cellular_up stays: at 0 the status bar is no longer looked after) */
++				cellular_registered = cellular_bars = cellular_dbm = cellular_radio = 0;
++				cellular_operator[0] = 0;
++			}
++			sleep_ms(100);
++			continue;
++		}
+ 		cellular_mode_apply();
+ 		dms_ask_revision();      /* (2026-12-15) for Settings' About: the firmware revision and the IMEI */
+ 		dms_ask_imei2();         /* (2026-12-15) for Settings' About: the second IMEI */
+ 		uim_ask_slots();         /* (2026-12-15) for Settings' About: the ICCID and the EID */
++		slot_watch();            /* (2026-12-16) the SIM taken out or put in */
+ 		if (nas_opened && nas.connected) {
+ 			nas_polls += hakios_nas_client_poll(&nas) == 0;
+ 			nas_keep_registered();
+@@ -10984,6 +11320,7 @@ nas_stop(void)
+ 		qrtr_close(dms_port);
+ 		dms_port = NULL;
+ 	}
++	slot_watch_close();
+ 	rmtfs_stop();
+ 	cellular_up = cellular_registered = cellular_bars = cellular_dbm = cellular_radio = 0;
+ }
+diff --git a/bsd/dev/board/nas.c b/bsd/dev/board/nas.c
+index 597d336..c923580 100644
+--- a/bsd/dev/board/nas.c
++++ b/bsd/dev/board/nas.c
+@@ -4,6 +4,8 @@
+  * It only consumes reports. It never changes modem registration or radio power.
+  */
+ #include <sys/board/nas.h>
++
++uint8_t hakios_nas_nr_available = 255, hakios_nas_nr_restricted = 255;
+ #include <sys/systm.h>
+ #include <sys/board/qrtr.h>
+ #include "log.h"
+@@ -174,16 +176,18 @@ hakios_nas_apply(struct hakios_nas_state *state, const void *frame, size_t lengt
+ 	uint16_t message, payload_size;
+ 	size_t at;
+ 	bool serving = false, signal = false, success = false, result_seen = false, nr_seen = false, named = false;
+-	static bool info_reads, legacy_reads, nr_up;
+-	static unsigned nr_missing;
++	static bool info_reads, legacy_reads, nr_up, nr_offered;
++	static unsigned nr_missing, nr_not_offered;
++	uint8_t nr_available = 0xff, nr_restricted = 0;
+ 	int16_t level = 0, nr_level = 0;
+ 	uint8_t radio = 0;
+ 
+ 	if (state == NULL || data == NULL || length < 7) return -1;
+ 	if (data[0] != 2 && data[0] != 4) return 0;
+ 	message = le16(data + 3);
+-	if (message != 0x24 && message != 0x4f && message != 0x51 && message != 0x20 && message != 0x44) return 0;
+-	if (((message == 0x4f || message == 0x20 || message == 0x44) && data[0] != 2) || (message == 0x51 && data[0] != 4)) return 0;
++	if (message != 0x24 && message != 0x4f && message != 0x51 && message != 0x20 && message != 0x44 &&
++	    message != 0x4d) return 0;
++	if (((message == 0x4f || message == 0x20 || message == 0x44 || message == 0x4d) && data[0] != 2) || (message == 0x51 && data[0] != 4)) return 0;
+ 	payload_size = le16(data + 5);
+ 	if ((size_t)payload_size != length - 7) return -1;
+ 	if (message == 0x4f || message == 0x20) {
+@@ -243,6 +247,9 @@ hakios_nas_apply(struct hakios_nas_state *state, const void *frame, size_t lengt
+ 			 * bars only while registered, from the last reading there is.
+ 			 */
+ 			next.registered = value[0] == 1;
++			if (!next.registered) {
++				nr_up = nr_offered = false;     /* (5G was the lost cell's) */
++			}
+ 			next.bars = next.registered && next.has_signal ? bars_for(next.dbm) : 0;
+ 			serving = true;
+ 		} else if (message == 0x24 && type == 0x12 && size >= 5 && size >= (size_t)5 + value[4]) {
+@@ -304,10 +311,37 @@ hakios_nas_apply(struct hakios_nas_state *state, const void *frame, size_t lengt
+ 		} else if (message == 0x20 && type == 0x01 && size >= 2 && !signal && !info_reads) {
+ 			/* (11-23) Get Signal Strength, the old question: dBm (signed byte) and the radio interface (4 GSM, 5 UMTS,
+ 			 * 8 LTE, 12 NR) -- asked as well, for a modem whose Get Signal Info answers nothing we read */
+-			level = (int8_t)value[0]; radio = value[1]; signal = true;
++			/* (2026-12-16, issue #7) before the modem has a cell it answers "radio 0, -128 dBm": no reading, but the
++			 * status bar showed it as one bar of LTE at every boot */
++			if (value[1] == 4 || value[1] == 5 || value[1] == 8 || value[1] == 12) {
++				level = (int8_t)value[0]; radio = value[1]; signal = true;
++			}
++		} else if (message == 0x4d && type == 0x4e && size >= 1) {
++			nr_available = value[0];
++		} else if (message == 0x4d && type == 0x4f && size >= 1) {
++			nr_restricted = value[0];
+ 		}
+ 	}
+ 	if (data[0] == 2 && (!result_seen || !success)) return 0;
++	/*
++	 * (2026-12-16, issue #7) Get System Info says whether the LTE cell offers 5G beside it (0x4e, EN-DC) and whether this
++	 * phone is kept from it (0x4f, DCNR restricted). That, not a measured NR leg, is when a phone shows 5G: the leg is let
++	 * go while there is little to send (its strength then reads 0x8000, none), and the type fell back to LTE each time.
++	 * The strength's TLV being there says nothing: on plain LTE this modem sends it too. Taken at once, given up after
++	 * three answers in a row without it. A modem that does not say (no 0x4e) goes by the measured leg alone, as before.
++	 */
++	if (message == 0x4d && nr_available != 0xff) {
++		bool offered = nr_available == 1 && nr_restricted != 1;
++
++		hakios_nas_nr_available = nr_available;
++		hakios_nas_nr_restricted = nr_restricted;
++		nr_not_offered = offered ? 0 : nr_not_offered + 1;
++		if (offered != nr_offered && (offered || nr_not_offered >= 3)) {
++			nr_offered = offered;
++			hakios_say("nas: 5G is %s on this cell (available %u, restricted %u)\n", offered ? "offered" : "not offered",
++			    nr_available, nr_restricted);
++		}
++	}
+ 	/*
+ 	 * (11-23) one reading, not two that alternate (popsicle on 5G NSA: Get Signal Info said NR -119, Get Signal Strength
+ 	 * LTE -66, every two seconds in turn): the strength from the anchor (LTE / UMTS / GSM) -- Get Signal Info's if it
+@@ -331,7 +365,7 @@ hakios_nas_apply(struct hakios_nas_state *state, const void *frame, size_t lengt
+ 	} else if (message == 0x20 && signal) {
+ 		legacy_reads = true;
+ 	}
+-	if (signal && nr_up) {
++	if (signal && (nr_up || (nr_offered && radio == 8))) {
+ 		radio = 12;
+ 	}
+ 	if (signal && level >= -150 && level <= -30) {
+@@ -405,10 +439,10 @@ int
+ hakios_nas_client_poll(struct hakios_nas_client *client)
+ {
+ 	uint8_t request[7] = {0};
+-	const uint16_t messages[3] = {0x24, 0x4f, 0x20};
++	const uint16_t messages[4] = {0x24, 0x4f, 0x20, 0x4d};
+ 	int error;
+ 	if (client == NULL || client->port == NULL || !client->connected) return -1;
+-	for (unsigned i = 0; i < 3; i++) {
++	for (unsigned i = 0; i < 4; i++) {
+ 		client->transaction++;
+ 		if (client->transaction == 0) client->transaction++;
+ 		request[1] = (uint8_t)client->transaction;
+diff --git a/bsd/dev/board/sm8850_adsp_deep.h b/bsd/dev/board/sm8850_adsp_deep.h
+new file mode 100644
+index 0000000..131b55c
+--- /dev/null
++++ b/bsd/dev/board/sm8850_adsp_deep.h
+@@ -0,0 +1,320 @@
++/* pandora DEEP_BUFFER speaker graph, generated by data-a-live tools/spk_graph.py from pandora Mi_acdb_cal.acdb */
++static const uint32_t adsp_spk_deep_open[694] = {
++	0x00000001, 0x08001001, 0x00000030, 0x00000000, 0x00000001, 0xb0000002, 0x00000003, 0x0800100e,
++	0x00000004, 0x00000002, 0x0800100f, 0x00000004, 0x00000002, 0x08001010, 0x00000004, 0xffffffff,
++	0x00000001, 0x08001000, 0x00000064, 0x00000000, 0x00000001, 0xe0000002, 0x00000007, 0x08001011,
++	0x00000008, 0x00000001, 0x0b001001, 0x08001012, 0x00000004, 0x00000004, 0x08001013, 0x00000004,
++	0x00001000, 0x08001014, 0x00000004, 0x00000002, 0x08001174, 0x00000004, 0x00000001, 0x080010cb,
++	0x00000004, 0xffffffff, 0x0800124d, 0x00000004, 0x00000002, 0x00000000, 0x00000001, 0x08001002,
++	0x00000038, 0x00000000, 0x00000001, 0xb0000002, 0xe0000002, 0x00000005, 0x07001010, 0x00004012,
++	0x0700101a, 0x00004007, 0x07001011, 0x0000418e, 0x07001015, 0x0000432f, 0x0700100e, 0x00004023,
++	0x00000001, 0x08001003, 0x0000007c, 0x00000000, 0x00000005, 0x00004012, 0x00000001, 0x08001015,
++	0x00000008, 0x00000018, 0x00000001, 0x00004007, 0x00000001, 0x08001015, 0x00000008, 0x00000001,
++	0x00000001, 0x0000418e, 0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000016, 0x0000432f,
++	0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x00004023, 0x00000001, 0x08001015,
++	0x00000008, 0x00000001, 0x00000000, 0x00000000, 0x00000001, 0x08001004, 0x000000f4, 0x00000000,
++	0x0000000f, 0x0000418e, 0x0000000f, 0x000041e2, 0x00000004, 0x0000418e, 0x00000019, 0x00004436,
++	0x00000004, 0x0000418e, 0x00000007, 0x000044e8, 0x00000002, 0x0000418e, 0x00000001, 0x00004007,
++	0x00000002, 0x0000418e, 0x00000003, 0x000048f6, 0x00000004, 0x0000418e, 0x00000019, 0x0000490d,
++	0x00000004, 0x000042da, 0x00000001, 0x00004012, 0x0000002c, 0x00004012, 0x00000001, 0x0000432f,
++	0x00000002, 0x0000432f, 0x00000001, 0x0000418e, 0x00000002, 0x00004007, 0x00000001, 0x00004023,
++	0x00000002, 0x000042da, 0x00000001, 0x00004012, 0x00000026, 0x0000418e, 0x0000001d, 0x0000467e,
++	0x00000004, 0x00004ca3, 0x00000003, 0x00004012, 0x0000002e, 0x00004ca3, 0x00000003, 0x00004012,
++	0x00000030, 0x0000418e, 0x0000001b, 0x00004ca6, 0x00000002, 0x00000000, 0x00000001, 0x08001001,
++	0x00000030, 0x00000000, 0x00000001, 0xb000019f, 0x00000003, 0x0800100e, 0x00000004, 0x00000001,
++	0x0800100f, 0x00000004, 0x00000002, 0x08001010, 0x00000004, 0xffffffff, 0x00000001, 0x08001000,
++	0x00000064, 0x00000000, 0x00000001, 0xe00000b3, 0x00000007, 0x08001011, 0x00000008, 0x00000001,
++	0x0b001000, 0x08001012, 0x00000004, 0x00000002, 0x08001013, 0x00000004, 0x0000a000, 0x08001014,
++	0x00000004, 0x00000002, 0x08001174, 0x00000004, 0x00000001, 0x080010cb, 0x00000004, 0xffffffff,
++	0x0800124d, 0x00000004, 0x00000002, 0x00000000, 0x00000001, 0x08001002, 0x00000060, 0x00000000,
++	0x00000001, 0xb000019f, 0xe00000b3, 0x0000000a, 0x0700101a, 0x00004026, 0x07001015, 0x00004351,
++	0x0700101a, 0x00004372, 0x07001010, 0x00004373, 0x07001038, 0x00004375, 0x07001015, 0x00004377,
++	0x0700101b, 0x0000437e, 0x1000a106, 0x00004a12, 0x100108db, 0x000041c5, 0x1000a100, 0x00004a13,
++	0x00000001, 0x08001003, 0x000000f4, 0x00000000, 0x0000000a, 0x00004026, 0x00000001, 0x08001015,
++	0x00000008, 0x00000001, 0x00000001, 0x00004351, 0x00000001, 0x08001015, 0x00000008, 0x00000001,
++	0x00000001, 0x00004372, 0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x00004373,
++	0x00000001, 0x08001015, 0x00000008, 0x00000004, 0x00000001, 0x00004375, 0x00000001, 0x08001015,
++	0x00000008, 0x00000003, 0x00000004, 0x00004377, 0x00000001, 0x08001015, 0x00000008, 0x00000001,
++	0x00000001, 0x0000437e, 0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x00004a12,
++	0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x000041c5, 0x00000001, 0x08001015,
++	0x00000008, 0x00000001, 0x00000001, 0x00004a13, 0x00000001, 0x08001015, 0x00000008, 0x00000001,
++	0x00000001, 0x00000000, 0x00000001, 0x08001004, 0x000000c4, 0x00000000, 0x0000000c, 0x00004026,
++	0x00000001, 0x00004351, 0x00000002, 0x00004375, 0x00000005, 0x00004373, 0x00000002, 0x00004375,
++	0x00000007, 0x00004373, 0x00000004, 0x00004375, 0x00000009, 0x00004373, 0x00000006, 0x00004373,
++	0x00000001, 0x00004026, 0x00000002, 0x00004375, 0x0000000b, 0x00004373, 0x00000008, 0x00004372,
++	0x00000001, 0x0000437e, 0x00000002, 0x0000437e, 0x00000001, 0x00004377, 0x00000002, 0x00004351,
++	0x00000001, 0x00004a12, 0x00000002, 0x00004a12, 0x00000001, 0x000041c5, 0x00000002, 0x000041c5,
++	0x00000001, 0x00004a13, 0x00000002, 0x00004a13, 0x00000001, 0x00004372, 0x00000002, 0x00000000,
++	0x00000001, 0x08001001, 0x00000030, 0x00000000, 0x00000001, 0xb000001c, 0x00000003, 0x0800100e,
++	0x00000004, 0x00000001, 0x0800100f, 0x00000004, 0x00000002, 0x08001010, 0x00000004, 0x00000001,
++	0x00000001, 0x08001000, 0x00000064, 0x00000000, 0x00000001, 0xe0000024, 0x00000007, 0x08001014,
++	0x00000004, 0x00000002, 0x08001013, 0x00000004, 0x00001000, 0x08001011, 0x00000008, 0x00000001,
++	0x0b001000, 0x08001012, 0x00000004, 0x00000002, 0x08001174, 0x00000004, 0x00000001, 0x080010cb,
++	0x00000004, 0xffffffff, 0x0800124d, 0x00000004, 0x00000002, 0x00000000, 0x00000001, 0x08001002,
++	0x00000018, 0x00000000, 0x00000001, 0xb000001c, 0xe0000024, 0x00000001, 0x07001015, 0x000040b6,
++	0x00000001, 0x08001003, 0x0000001c, 0x00000000, 0x00000001, 0x000040b6, 0x00000001, 0x08001015,
++	0x00000008, 0x00000001, 0x00000001, 0x00000000, 0x00000001, 0x08001001, 0x00000030, 0x00000000,
++	0x00000001, 0xb0000001, 0x00000003, 0x0800100e, 0x00000004, 0x00000001, 0x0800100f, 0x00000004,
++	0x00000002, 0x08001010, 0x00000004, 0x00000001, 0x00000001, 0x08001000, 0x00000124, 0x00000000,
++	0x00000003, 0xe0000001, 0x00000007, 0x08001011, 0x00000008, 0x00000001, 0x0b001001, 0x08001012,
++	0x00000004, 0x00000001, 0x08001013, 0x00000004, 0x00001000, 0x08001014, 0x00000004, 0x00000002,
++	0x08001174, 0x00000004, 0x00000001, 0x080010cb, 0x00000004, 0xffffffff, 0x0800124d, 0x00000004,
++	0x00000002, 0xe0000008, 0x00000007, 0x08001011, 0x00000008, 0x00000001, 0x0b001000, 0x08001012,
++	0x00000004, 0x00000001, 0x08001013, 0x00000004, 0x00001000, 0x08001014, 0x00000004, 0x00000002,
++	0x08001174, 0x00000004, 0x00000001, 0x080010cb, 0x00000004, 0xffffffff, 0x0800124d, 0x00000004,
++	0x00000002, 0xe0000016, 0x00000007, 0x08001014, 0x00000004, 0x00000002, 0x08001013, 0x00000004,
++	0x00001000, 0x08001011, 0x00000008, 0x00000001, 0x0b001001, 0x08001012, 0x00000004, 0x00000001,
++	0x08001174, 0x00000004, 0x00000001, 0x080010cb, 0x00000004, 0xffffffff, 0x0800124d, 0x00000004,
++	0x00000002, 0x00000000, 0x00000001, 0x08001002, 0x00000078, 0x00000000, 0x00000003, 0xb0000001,
++	0xe0000001, 0x00000005, 0x07001000, 0x00004001, 0x0700101a, 0x00004002, 0x07001005, 0x00004003,
++	0x07001003, 0x00004004, 0x0700101a, 0x00004005, 0xb0000001, 0xe0000008, 0x00000004, 0x0700101a,
++	0x00004018, 0x0700101b, 0x0000401f, 0x07001019, 0x00004019, 0x0700101a, 0x0000401b, 0xb0000001,
++	0xe0000016, 0x00000001, 0x07001032, 0x00004163, 0x00000001, 0x08001003, 0x000000f4, 0x00000000,
++	0x0000000a, 0x00004001, 0x00000001, 0x08001015, 0x00000008, 0x00000000, 0x00000001, 0x00004002,
++	0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x00004003, 0x00000001, 0x08001015,
++	0x00000008, 0x00000001, 0x00000001, 0x00004004, 0x00000001, 0x08001015, 0x00000008, 0x00000001,
++	0x00000001, 0x00004005, 0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x00004018,
++	0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x0000401f, 0x00000001, 0x08001015,
++	0x00000008, 0x00000001, 0x00000001, 0x00004019, 0x00000001, 0x08001015, 0x00000008, 0x00000001,
++	0x00000001, 0x0000401b, 0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000001, 0x00004163,
++	0x00000001, 0x08001015, 0x00000008, 0x00000001, 0x00000009, 0x00000000, 0x00000001, 0x08001004,
++	0x00000094, 0x00000000, 0x00000009, 0x00004001, 0x00000001, 0x00004002, 0x00000002, 0x00004002,
++	0x00000001, 0x00004003, 0x00000002, 0x00004003, 0x00000001, 0x00004004, 0x00000002, 0x00004004,
++	0x00000001, 0x00004005, 0x00000002, 0x00004005, 0x00000001, 0x00004018, 0x00000002, 0x00004018,
++	0x00000001, 0x0000401f, 0x00000002, 0x0000401f, 0x00000001, 0x00004019, 0x00000002, 0x0000401b,
++	0x00000001, 0x00004163, 0x00000002, 0x00004019, 0x00000001, 0x0000401b, 0x00000002, 0x00000000,
++	0x00000001, 0x08001004, 0x00000014, 0x00000000, 0x00000001, 0x00004377, 0x00000001, 0x00004012,
++	0x00000024, 0x00000000, 0x00000001, 0x08001004, 0x00000014, 0x00000000, 0x00000001, 0x000040b6,
++	0x00000001, 0x00004375, 0x00000006, 0x00000000, 0x00000001, 0x08001004, 0x00000014, 0x00000000,
++	0x00000001, 0x00004163, 0x00000001, 0x000040b6, 0x00000002, 0x00000000,
++};
++static const uint32_t adsp_spk_deep_cfg[1782] = {
++	0x00004007, 0x08001026, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x00004007, 0x08001031,
++	0x0000000c, 0x00000000, 0x00001586, 0x00000d00, 0x00000000, 0x00000000, 0x00004007, 0x08001313,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004012, 0x08001016, 0x00000004, 0x00000000,
++	0xffffffff, 0x00000000, 0x00004012, 0x0800101e, 0x00000004, 0x00000000, 0x00000001, 0x00000000,
++	0x00004012, 0x08001047, 0x00000004, 0x00000000, 0x00210001, 0x00000000, 0x00004012, 0x08001050,
++	0x00000024, 0x00000000, 0x07fbe76d, 0x00000100, 0x00007eb8, 0x00000021, 0x0b439581, 0x01eb851f,
++	0x00008000, 0x00008000, 0x08000000, 0x00000000, 0x00004023, 0x08001017, 0x0000000c, 0x00000000,
++	0x0000bb80, 0x00020020, 0x00000001, 0x00000000, 0x00004023, 0x08001018, 0x00000004, 0x00000000,
++	0x00000001, 0x00000000, 0x00004023, 0x0800106a, 0x00000004, 0x00000000, 0x00000002, 0x00000000,
++	0x00004023, 0x0800113c, 0x00000010, 0x00000000, 0x00000000, 0x00000000, 0x00000004, 0x00000000,
++	0x0000418e, 0x0800103c, 0x0000003c, 0x00000000, 0x00000007, 0x00000003, 0x00000000, 0x00000005,
++	0x00000000, 0x00000007, 0x00000000, 0x00000009, 0x00000000, 0x0000000b, 0x00000000, 0x0000000d,
++	0x00000000, 0x0000000f, 0x00000000, 0x00000000, 0x0000418e, 0x080014fc, 0x0000000c, 0x00000000,
++	0x00000001, 0x0000000b, 0x00000002, 0x00000000, 0x0000432f, 0x0800101f, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x0000432f, 0x08001024, 0x00000008, 0x00000000, 0x0000bb80, 0xffff0020,
++	0x0000432f, 0x0800104d, 0x0000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00004026, 0x08001026, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x00004026, 0x08001031,
++	0x0000000c, 0x00000000, 0x00001531, 0x00000002, 0x00000000, 0x00000000, 0x00004026, 0x08001313,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010727, 0x00000004, 0x00000000,
++	0x00000001, 0x00000000, 0x000041c5, 0x00010728, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x00010729, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001072a,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010730, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x00010731, 0x00000024, 0x00000000, 0xfffff7e0, 0xfffffba0,
++	0xfffffba0, 0xfffffba0, 0xfffffba0, 0xfffff7e0, 0xfffff7e0, 0xfffff7e0, 0xfffff7e0, 0x00000000,
++	0x000041c5, 0x00010732, 0x00000004, 0x00000000, 0xfffffff6, 0x00000000, 0x000041c5, 0x00010733,
++	0x00000018, 0x00000000, 0xffffffd0, 0xffffffd0, 0xffffffd0, 0xffffffd0, 0xffffffd0, 0xffffffd0,
++	0x000041c5, 0x00010734, 0x00000008, 0x00000000, 0x0000002f, 0x00000234, 0x000041c5, 0x00010735,
++	0x0000001c, 0x00000000, 0x00000001, 0x00000000, 0xfffffec0, 0x00000020, 0x00000020, 0x00000096,
++	0x00000014, 0x00000000, 0x000041c5, 0x00010736, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x00010737, 0x00000004, 0x00000000, 0x00000002, 0x00000000, 0x000041c5, 0x00010738,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010739, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x0001073a, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x0001073b, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001073c,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001073d, 0x00000004, 0x00000000,
++	0x00000007, 0x00000000, 0x000041c5, 0x0001073e, 0x00000004, 0x00000000, 0xfffffec0, 0x00000000,
++	0x000041c5, 0x0001073f, 0x00000004, 0x00000000, 0xfffffec0, 0x00000000, 0x000041c5, 0x00010740,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010741, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x00010742, 0x00000020, 0x00000000, 0x00000067, 0x00007f5b,
++	0x0000247b, 0x00000ae2, 0x00000001, 0x00000003, 0x00000001, 0x00000001, 0x000041c5, 0x00010743,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010744, 0x00000004, 0x00000000,
++	0x00000004, 0x00000000, 0x000041c5, 0x00010745, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x00010746, 0x00000004, 0x00000000, 0x00000009, 0x00000000, 0x000041c5, 0x00010747,
++	0x00000004, 0x00000000, 0x00000002, 0x00000000, 0x000041c5, 0x00010748, 0x00000004, 0x00000000,
++	0x00000001, 0x00000000, 0x000041c5, 0x00010749, 0x00000020, 0x00000000, 0x00000067, 0x00007f38,
++	0x00001a2a, 0x000013e2, 0x00000000, 0x00000003, 0x00000003, 0x00000003, 0x000041c5, 0x0001074a,
++	0x00000004, 0x00000000, 0x00000006, 0x00000000, 0x000041c5, 0x0001074b, 0x00000004, 0x00000000,
++	0x0000002d, 0x00000000, 0x000041c5, 0x0001074c, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x0001074e, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001074f,
++	0x00000038, 0x00000000, 0x00000002, 0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x00010750, 0x00000004, 0x00000000, 0x00000100, 0x00000000, 0x000041c5, 0x00010751,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010752, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x00010753, 0x00000004, 0x00000000, 0x0000001e, 0x00000000,
++	0x000041c5, 0x00010754, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010755,
++	0x00000004, 0x00000000, 0x000003e8, 0x00000000, 0x000041c5, 0x00010756, 0x00000004, 0x00000000,
++	0x000009c4, 0x00000000, 0x000041c5, 0x00010757, 0x00000004, 0x00000000, 0x00000090, 0x00000000,
++	0x000041c5, 0x00010759, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001075a,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001075b, 0x00000140, 0x00000000,
++	0x00000001, 0xfffff9c0, 0x00000000, 0xfffffba0, 0xfffffe70, 0xffffff10, 0x00000000, 0x00000005,
++	0x0000000a, 0x00000000, 0x00000001, 0xfffff9c0, 0x00000000, 0xfffffba0, 0xfffffe70, 0xffffff10,
++	0x00000000, 0x00000005, 0x0000000a, 0x00000000, 0x00000001, 0xfffff9c0, 0x00000000, 0xfffffba0,
++	0xfffffe70, 0xffffff10, 0x00000000, 0x00000005, 0x0000000a, 0x00000000, 0x00000001, 0xfffff9c0,
++	0x00000000, 0xfffffba0, 0xfffffe70, 0xffffff10, 0x00000000, 0x00000005, 0x0000000a, 0x00000000,
++	0x00000001, 0xfffff9c0, 0x00000000, 0xfffffba0, 0xfffffe70, 0xffffff10, 0x00000000, 0x00000005,
++	0x0000000a, 0x00000000, 0x00000001, 0xfffff9c0, 0x00000000, 0xfffffba0, 0xfffffe70, 0xffffff10,
++	0x00000000, 0x00000005, 0x0000000a, 0x00000000, 0x00000001, 0xfffff9c0, 0x00000000, 0xfffffba0,
++	0xfffffe70, 0xffffff10, 0x00000000, 0x00000005, 0x0000000a, 0x00000000, 0x00000001, 0xfffff9c0,
++	0x00000000, 0xfffffba0, 0xfffffe70, 0xffffff10, 0x00000000, 0x00000005, 0x0000000a, 0x00000000,
++	0x000041c5, 0x0001075c, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x0001075d,
++	0x00000004, 0x00000000, 0x0000000a, 0x00000000, 0x000041c5, 0x0001075e, 0x00000004, 0x00000000,
++	0x0000000a, 0x00000000, 0x000041c5, 0x0001075f, 0x00000008, 0x00000000, 0x00000010, 0x00000010,
++	0x000041c5, 0x00010760, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010761,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010762, 0x00000004, 0x00000000,
++	0x00000001, 0x00000000, 0x000041c5, 0x00010763, 0x00000004, 0x00000000, 0x00000008, 0x00000000,
++	0x000041c5, 0x00010764, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010765,
++	0x00000004, 0x00000000, 0x00000010, 0x00000000, 0x000041c5, 0x00010766, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x00010767, 0x00000004, 0x00000000, 0x00000004, 0x00000000,
++	0x000041c5, 0x00010768, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x00010769,
++	0x00000008, 0x00000000, 0x00000001, 0x000000a0, 0x000041c5, 0x0001076a, 0x00000004, 0x00000000,
++	0x0000000a, 0x00000000, 0x000041c5, 0x0001076b, 0x00000004, 0x00000000, 0x00000050, 0x00000000,
++	0x000041c5, 0x000108de, 0x00000068, 0x00000000, 0x00000001, 0x00000002, 0x00004000, 0x00000000,
++	0x00000000, 0x00004000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108df,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108e0, 0x000004e0, 0x00000000,
++	0x00000002, 0x0000009b, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff, 0x00000000, 0x00007fff,
++	0x000041c5, 0x000108e1, 0x00000004, 0x00000000, 0x0000000a, 0x00000000, 0x000041c5, 0x000108e2,
++	0x00000004, 0x00000000, 0x0000000a, 0x00000000, 0x000041c5, 0x000108e3, 0x00000004, 0x00000000,
++	0x0000000a, 0x00000000, 0x000041c5, 0x000108e4, 0x00000004, 0x00000000, 0x00000060, 0x00000000,
++	0x000041c5, 0x000108e5, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108e6,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108e7, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x000108e8, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x000108e9, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108ea,
++	0x000000a4, 0x00000000, 0x00000014, 0x0000002f, 0x0000008d, 0x000000ea, 0x00000148, 0x000001d5,
++	0x00000290, 0x0000034c, 0x00000407, 0x00000521, 0x00000698, 0x000008ca, 0x00000bb8, 0x00000ea6,
++	0x00001250, 0x000016b5, 0x00001bd5, 0x00002328, 0x00002bf2, 0x00003633, 0x00004ce8, 0x0000009d,
++	0x000000a7, 0x000000da, 0x000000da, 0x000000cb, 0x000000bc, 0x000000c0, 0x000000c0, 0x000000cd,
++	0x000000d5, 0x000000da, 0x000000d1, 0x000000c1, 0x0000009f, 0x00000086, 0x00000061, 0x00000047,
++	0x00000016, 0xffffffa6, 0xfffffee5, 0x00000000, 0x000041c5, 0x000108eb, 0x000000a4, 0x00000000,
++	0x00000014, 0x0000002f, 0x0000008d, 0x000000ea, 0x00000148, 0x000001d5, 0x00000290, 0x0000034c,
++	0x00000407, 0x00000521, 0x00000698, 0x000008ca, 0x00000bb8, 0x00000ea6, 0x00001250, 0x000016b5,
++	0x00001bd5, 0x00002328, 0x00002bf2, 0x00003633, 0x00004ce8, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x000108ec, 0x000000f8, 0x00000000, 0x00000014, 0x00000002,
++	0x0000002f, 0x0000008d, 0x000000ea, 0x00000148, 0x000001d5, 0x00000290, 0x0000034c, 0x00000407,
++	0x00000521, 0x00000698, 0x000008ca, 0x00000bb8, 0x00000ea6, 0x00001250, 0x000016b5, 0x00001bd5,
++	0x00002328, 0x00002bf2, 0x00003633, 0x00004ce8, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108ed, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x000108ee, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x000108ef, 0x00000004, 0x00000000, 0x000000c0, 0x00000000, 0x000041c5, 0x000108f0,
++	0x00000004, 0x00000000, 0x000000c8, 0x00000000, 0x000041c5, 0x000108f1, 0x00000004, 0x00000000,
++	0x00000010, 0x00000000, 0x000041c5, 0x000108f2, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x000108f3, 0x00000004, 0x00000000, 0x00000010, 0x00000000, 0x000041c5, 0x000108f4,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108f5, 0x00000144, 0x00000000,
++	0x00000014, 0x0000002f, 0x0000008d, 0x000000ea, 0x00000148, 0x000001d5, 0x00000290, 0x0000034c,
++	0x00000407, 0x00000521, 0x00000698, 0x000008ca, 0x00000bb8, 0x00000ea6, 0x00001250, 0x000016b5,
++	0x00001bd5, 0x00002328, 0x00002bf2, 0x00003633, 0x00004ce8, 0xffffff40, 0xffffff40, 0xffffff40,
++	0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40,
++	0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40, 0xffffff40,
++	0xffffff40, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x000108f6, 0x0000000c, 0x00000000, 0x00000002, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x000108f7, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x000108f8, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000041c5, 0x000108f9,
++	0x00000008, 0x00000000, 0x00000023, 0x000000a0, 0x000041c5, 0x000108fa, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x000041c5, 0x000108fb, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x000041c5, 0x000108fc, 0x0000000c, 0x00000000, 0xffffffe0, 0xffffff70, 0xffffff40, 0x00000000,
++	0x000041c5, 0x000108fd, 0x00000008, 0x00000000, 0x0000005e, 0x000001d5, 0x000041c5, 0x08001026,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004351, 0x0800101f, 0x00000028, 0x00000000,
++	0x00000002, 0x00020002, 0x00020001, 0x00020001, 0x00004000, 0x40000000, 0x00010002, 0x00020001,
++	0x00000003, 0x00004000, 0x00004351, 0x08001024, 0x00000008, 0x00000000, 0xffffffff, 0xffffffff,
++	0x00004351, 0x0800104d, 0x0000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00004372, 0x08001026, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x00004372, 0x08001031,
++	0x0000000c, 0x00000000, 0x000019b0, 0x00000001, 0x00000000, 0x00000000, 0x00004372, 0x08001313,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004373, 0x08001016, 0x00000004, 0x00000000,
++	0xffffffff, 0x00000000, 0x00004373, 0x0800101e, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x00004373, 0x08001047, 0x00000004, 0x00000000, 0x00210001, 0x00000000, 0x00004373, 0x08001050,
++	0x00000024, 0x00000000, 0x05998000, 0x00000100, 0x00007eb8, 0x00000021, 0x0b362c80, 0x01f0d180,
++	0x00008000, 0x00008000, 0x05998000, 0x00000000, 0x00004377, 0x0800101f, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x00004377, 0x08001024, 0x00000008, 0x00000000, 0xffffffff, 0xffffffff,
++	0x00004377, 0x0800104d, 0x0000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x0000437e, 0x08001035, 0x00000004, 0x00000000, 0x00002000, 0x00000000, 0x0000437e, 0x08001036,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x0000437e, 0x08001037, 0x0000000c, 0x00000000,
++	0x00000028, 0x000003e8, 0x00000000, 0x00000000, 0x0000437e, 0x08001038, 0x00000010, 0x00000000,
++	0x00000001, 0xfffffffe, 0xffffffff, 0x10000000, 0x0000437e, 0x08001039, 0x00000010, 0x00000000,
++	0x00000001, 0xfffffffe, 0xffffffff, 0x00000000, 0x0000437e, 0x0800103d, 0x0000000c, 0x00000000,
++	0x00000028, 0x000003e8, 0x00000000, 0x00000000, 0x00004a12, 0x1000a198, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x00004a12, 0x1000a199, 0x00000004, 0x00000000, 0x00000001, 0x00000000,
++	0x00004a13, 0x1000a100, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x00004a13, 0x1000a101,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004a13, 0x1000a113, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x00004a13, 0x1000a114, 0x00000004, 0x00000000, 0x0000000f, 0x00000000,
++	0x00004a13, 0x1000a115, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x000040b6, 0x0800101f,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x000040b6, 0x08001024, 0x00000008, 0x00000000,
++	0xffffffff, 0xffffffff, 0x000040b6, 0x0800104d, 0x0000000c, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00004002, 0x08001026, 0x00000004, 0x00000000, 0x00000001, 0x00000000,
++	0x00004002, 0x08001031, 0x0000000c, 0x00000000, 0x0000152e, 0x00000001, 0x00000000, 0x00000000,
++	0x00004002, 0x08001313, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004004, 0x0800101f,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004005, 0x08001026, 0x00000004, 0x00000000,
++	0x00000001, 0x00000000, 0x00004005, 0x08001031, 0x0000000c, 0x00000000, 0x000019af, 0x00000001,
++	0x00000000, 0x00000000, 0x00004005, 0x08001313, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x00004018, 0x08001026, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x00004018, 0x08001031,
++	0x0000000c, 0x00000000, 0x0000152f, 0x00000001, 0x00000000, 0x00000000, 0x00004018, 0x08001313,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004019, 0x0800102d, 0x00000018, 0x00000000,
++	0x00000028, 0x000003e8, 0x00000001, 0x00000028, 0x000003e8, 0x00000001, 0x00004019, 0x08001030,
++	0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00004019, 0x0800103e, 0x00000004, 0x00000000,
++	0x00000019, 0x00000000, 0x00004019, 0x08001170, 0x00000004, 0x00000000, 0x00000000, 0x00000000,
++	0x0000401b, 0x08001026, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x0000401b, 0x08001031,
++	0x0000000c, 0x00000000, 0x000019b1, 0x00000001, 0x00000000, 0x00000000, 0x0000401b, 0x08001313,
++	0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00004163, 0x0800113a, 0x00000004, 0x00000000,
++	0x00000000, 0x00000000, 0x00004163, 0x0800115b, 0x0000002c, 0x00000000, 0x00030001, 0x00000001,
++	0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x0000401f, 0x08001035, 0x00000004, 0x00000000, 0x00002000, 0x00000000,
++	0x0000401f, 0x08001036, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x0000401f, 0x08001037,
++	0x0000000c, 0x00000000, 0x00000028, 0x00000000, 0x00000000, 0x00000000, 0x0000401f, 0x08001038,
++	0x00000010, 0x00000000, 0x00000001, 0x0000007e, 0x00000000, 0x10000000, 0x0000401f, 0x08001039,
++	0x00000010, 0x00000000, 0x00000001, 0x0000007e, 0x00000000, 0x00000000, 0x0000401f, 0x0800103d,
++	0x0000000c, 0x00000000, 0x00000028, 0x00000000, 0x00000000, 0x00000000,
++};
++static const uint32_t adsp_spk_deep_tdm[12] = {
++	0x00004023, 0x0800101b, 0x0000001c, 0x00000000, 0x00000000, 0x00000000, 0x00010001, 0x00000003,
++	0x00200002, 0x00000001, 0x00000001, 0x00000000,
++};
++static const uint32_t adsp_spk_deep_sgs[4] = { 0xb0000002u, 0xb000019fu, 0xb000001cu, 0xb0000001u };
+diff --git a/bsd/dev/board/sm8850_adsp_voice.h b/bsd/dev/board/sm8850_adsp_voice.h
+index 44d16bd..51b27b7 100644
+--- a/bsd/dev/board/sm8850_adsp_voice.h
++++ b/bsd/dev/board/sm8850_adsp_voice.h
+@@ -132,7 +132,7 @@ static const uint32_t adsp_vrx_graph_open[1008] = {
+ };
+ /* APM_CMD_SET_CFG payload after the open: default calibration, CKV 0xa4000000=0 0xd2000000=0, tags 0xc0000004 0xc0000040 0xc0000011 0xc0000019 0xc0000007 0xc0000041 */
+ static const uint32_t adsp_vrx_graph_cfg[174] = {
+-	0x0000437f, 0x08001017, 0x0000000c, 0x00000000, 0x0000bb80, 0x00020020, 0x00000001, 0x00000000,
++	0x0000437f, 0x08001017, 0x0000000c, 0x00000000, 0x0000bb80, 0x00010020, 0x00000001, 0x00000000,
+ 	0x0000437f, 0x08001018, 0x00000004, 0x00000000, 0x00000001, 0x00000000, 0x0000437f, 0x0800106a,
+ 	0x00000004, 0x00000000, 0x00000002, 0x00000000, 0x0000437f, 0x0800113c, 0x00000010, 0x00000000,
+ 	0x00000000, 0x00000000, 0x00000004, 0x00000000, 0x00004612, 0x08001016, 0x00000004, 0x00000000,
+diff --git a/bsd/dev/board/sm8850_dsp.c b/bsd/dev/board/sm8850_dsp.c
+index 9747ed3..7f59961 100644
+--- a/bsd/dev/board/sm8850_dsp.c
++++ b/bsd/dev/board/sm8850_dsp.c
+@@ -166,6 +166,7 @@ void hakios_cs35l43_speakerphone(bool on, int32_t volume, uint32_t ear_gain);
+ bool hakios_cs35l43_start_only(int32_t volume, unsigned mask);
+ void hakios_cs35l43_stop(void);
+ void hakios_cs35l43_quiesce(void);
++extern int hakios_cs35l43_clock_6144;
+ 
+ static void
+ say_line(const char *line, bool aloud)
+@@ -1182,8 +1183,10 @@ step_survey(void)
+  * system undoes and the reading of the small image's memory below does not; and it is there only
+  * once the root is mounted, so only adsp=1, which waits for that on its own thread, finds it so.
+  */
++extern const uint8_t *hakios_fwblob_file(const char *name, uint64_t *size);
++
+ static const uint8_t *
+-root_file(const char *name, uint64_t *size)
++root_file_vfs(const char *name, uint64_t *size)
+ {
+ 	char path[64];
+ 	vfs_context_t context = vfs_context_kernel();
+@@ -1223,6 +1226,15 @@ root_file(const char *name, uint64_t *size)
+ 	return data;
+ }
+ 
++static const uint8_t *
++root_file(const char *name, uint64_t *size)
++{
++	const uint8_t *data = root_file_vfs(name, size);
++
++	return data != NULL ? data : hakios_fwblob_file(name, size);
++}
++
++
+ static bool from_root;                  /* the image is in memory of ours (root_file()), to be given back once written */
+ 
+ /* For the sound (hakios.sound.c): a file of /fw on the root, read whole into memory of ours, and given back. */
+@@ -1273,21 +1285,17 @@ image_file(const char *name, uint64_t *size)
+ static void
+ wait_for_fw(const char *name)
+ {
+-	vfs_context_t context = vfs_context_kernel();
+ 	char path[64];
+ 	uint64_t size;
+ 
+ 	snprintf(path, sizeof(path), "/fw/%s", name);
+ 	for (unsigned waited = 0; waited < 600; waited++) {
+-		vnode_t vnode = NULLVP;
++		const uint8_t *data = root_file(name, &size);
+ 
+-		if (hakios_image_file("fw", name, &size, NULL) != NULL) {
+-			return;
+-		}
+-		if (rootvnode != NULLVP && vnode_lookup(path, 0, &vnode, context) == 0) {
+-			vnode_put(vnode);
++		if (data != NULL) {
++			hakios_sm8850_adsp_fw_free(data, size);
+ 			if (waited != 0) {
+-				printf("hakios: %s there after %u ms (the root on the storage)\n", path, waited * 200);
++				printf("hakios: %s there after %u ms\n", path, waited * 200);
+ 			}
+ 			return;
+ 		}
+@@ -1297,6 +1305,7 @@ wait_for_fw(const char *name)
+ }
+ 
+ 
++
+ #define MDT_HASH(flags)         (((flags) >> 24 & 7) == 2)
+ #define MAX_SEGMENTS            64      /* redwood's image has 37, popsicle's 50 (adsp.b00 to adsp.b49) */
+ 
+@@ -3865,11 +3874,21 @@ gpr_input(const uint8_t *data, uint32_t length)
+ 		return;
+ 	}
+ 	if (gpr.awaited != 0 && header[4] != gpr.awaited) {
+-		uint32_t w[2] = { 0, 0 };
++		/* (2026-12-20) dump the whole payload: the APM sends "[TF-NOSOUND] ..." text here */
++		uint32_t w[48] = { 0 };
++		uint32_t n = MIN(length - size, (uint32_t)sizeof(w));
++		char txt[160];
++		unsigned t = 0;
+ 
+-		memcpy(w, data + size, MIN(length - size, (uint32_t)sizeof(w)));
+-		tell("adsp: gpr: a late answer (token %#x, not %#x): opcode %#x, %#x %#x\n", header[4], gpr.awaited, header[5], w[0],
+-		    w[1]);
++		memcpy(w, data + size, n);
++		for (unsigned i = 0; i < n && t < sizeof(txt) - 1; i++) {
++			unsigned char c = ((const unsigned char *)w)[i];
++
++			txt[t++] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
++		}
++		txt[t] = 0;
++		tell("adsp: gpr: a late answer (token %#x, not %#x): opcode %#x, %u bytes: %#x %#x %#x %#x \"%s\"\n", header[4],
++		    gpr.awaited, header[5], length - size, w[0], w[1], w[2], w[3], txt);
+ 		return;
+ 	}
+ 	gpr.length = MIN(length - size, (uint32_t)sizeof(gpr.words));
+@@ -3931,6 +3950,7 @@ gpr_ask(uint32_t src_port, uint32_t dest_port, uint32_t opcode, const void *payl
+  * (APM_PARAM_ID_SUB_GRAPH_LIST). Each is answered by GPR_BASIC_RSP_RESULT: the opcode, then the status (0: done).
+  */
+ #include "sm8850_adsp_graph.h"
++#include "sm8850_adsp_deep.h"
+ 
+ #define APM_CMD_GRAPH_OPEN              0x01001000u
+ #define APM_CMD_GRAPH_CLOSE             0x01001004u
+@@ -4057,17 +4077,20 @@ graph_try(uint32_t src_port)
+ #define PARAM_ID_RSC_AUDIO_HW_CLK       0x0800102Cu
+ #define PRM_HW_CORE_LPASS               1u
+ #define CLOCK_PRI_TDM_IBIT              0x200u
+-#define TDM_BIT_CLOCK                   6144000u
+-#define SPK_WR_EP_IID                   0x40bdu /* MODULE_ID_WR_SHARED_MEM_EP in subgraph 0xb0000023 */
++#define TDM_BIT_CLOCK                   3072000u   /* the speaker DEEP_BUFFER graph (data-a-live) */
++#define VOICE_TDM_BIT_CLOCK             3072000u   /* (2026-12-18 gpu101) voice: 2 slots of 32 bits at 48 kHz = 3.072 MHz, as the speaker graph */
++#define SPK_WR_EP_IID                   0x4001u /* MODULE_ID_WR_SHARED_MEM_EP in the DEEP_BUFFER graph (data-a-live) */
+ 
+ #define PLAY_TLMM_PHYS                  0x0f100000UL
+ #define PLAY_SMMU_PHYS                  0x15000000UL
+ #define PLAY_SMMU_BANK                  80u
+ #define PLAY_IOVA                       0x10000000u
+ #define PLAY_DSP_ADDRESS                ((uint64_t)PLAY_IOVA | 1ull << 32)      /* stream 0x1001's low bits */
+-#define PLAY_BYTES                      (64u << 10)
+-#define PLAY_PERIOD_BYTES               (960u * 4)      /* 20 ms of two 16-bit channels at 48 kHz */
+-#define PLAY_PERIODS                    (PLAY_BYTES / 4096)     /* a page each */
++#define PLAY_BYTES                      (128u << 10)
++#define PLAY_PERIOD_BYTES               (960u * 8)      /* 20 ms of two 32-bit q31 channels at 48 kHz (DEEP_BUFFER graph) */
++#define PLAY_PERIODS                    8u      /* 8 x 8192 = the first 64 KB; the OOB config area is at 0x10000 */
++#define PLAY_PERIOD_STRIDE              8192u   /* 960 frames x 2 channels x 4 bytes (32-bit q31) */
++#define PLAY_OOB_OFF                    0x10000u
+ 
+ static const int16_t tone_1khz[48] = {
+ 	0, 428, 848, 1254, 1638, 1995, 2317, 2600, 2838, 3028, 3165, 3249, 3277, 3249, 3165, 3028, 2838, 2600, 2317, 1995,
+@@ -4257,6 +4280,41 @@ static void play_down(void);
+  * calibrated, its formats set, prepared and started. amp_gain: the amplifiers set up too (powered down) at that
+  * gain (0..20 dB), or ~0u for none. The memory's periods are filled with the tone if `tone', silence otherwise.
+  */
++/* APM command with its payload in the shared memory (out of band), as GSL's larger SET_CFG messages are sent:
++ * apm_cmd_header {payload address lsw, msw, mem map handle, payload size}.  The 7128-byte calibration of the
++ * DEEP_BUFFER graph is too large for the in-band GPR message of graph_command (NO ANSWER). */
++static bool
++graph_command_oob(uint32_t src_port, uint32_t opcode, const char *what, const void *params, uint32_t size)
++{
++	uint32_t header[4];
++	uint64_t address = PLAY_DSP_ADDRESS + PLAY_OOB_OFF;
++	bool answered;
++
++	if (size > PLAY_BYTES - PLAY_OOB_OFF || playing.memory == 0) {
++		return false;
++	}
++	memcpy((void *)(playing.memory + PLAY_OOB_OFF), params, size);
++	flush_dcache64((addr64_t)(vm_offset_t)(playing.memory + PLAY_OOB_OFF), size, FALSE);
++	settle();
++	header[0] = (uint32_t)address;
++	header[1] = (uint32_t)(address >> 32);
++	header[2] = playing.handle;
++	header[3] = size;
++	answered = gpr_ask(src_port, GPR_APM_IID, opcode, header, sizeof(header), 2000);
++	if (!answered) {
++		tell("adsp: %u: graph: %s (%u bytes, OOB): NO ANSWER\n", step, what, size);
++		return false;
++	}
++	if (gpr.opcode != GPR_BASIC_RSP_RESULT || gpr.length < 8 || gpr.words[0] != opcode) {
++		tell("adsp: %u: graph: %s: an answer of another kind (opcode %#x, %u bytes: %#x %#x)\n", step, what, gpr.opcode,
++		    gpr.length, gpr.length >= 4 ? gpr.words[0] : 0, gpr.length >= 8 ? gpr.words[1] : 0);
++		return false;
++	}
++	tell("adsp: %u: graph: %s (%u bytes, OOB): %s (status %#x)\n", step, what, size, gpr.words[1] == 0 ? "DONE" : "REFUSED",
++	    gpr.words[1]);
++	return gpr.words[1] == 0;
++}
++
+ static bool
+ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+ {
+@@ -4270,10 +4328,8 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+ 	playing.src_port = src_port;
+ 	playing.list[0] = GPR_APM_IID;
+ 	playing.list[1] = APM_PARAM_ID_SUB_GRAPH_LIST;
+-	for (unsigned p = 0; p < GRAPH_PARTS; p++) {
+-		if (adsp_spk_graph_parts[p].to == 0) {
+-			playing.list[5 + subgraphs++] = adsp_spk_graph_parts[p].subgraph;
+-		}
++	for (unsigned p = 0; p < 4; p++) {
++		playing.list[5 + subgraphs++] = adsp_spk_deep_sgs[p];
+ 	}
+ 	playing.list[4] = subgraphs;
+ 	playing.list[2] = 4 + 4 * subgraphs;
+@@ -4314,7 +4370,7 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+ 	playing.memory = memory;
+ 	/* every period the tone, whole cycles (20 ms = 20 of them), both channels; or silence */
+ 	for (uint32_t period = 0; period < PLAY_PERIODS; period++) {
+-		int16_t *s = (int16_t *)(memory + 4096 * period);
++		int16_t *s = (int16_t *)(memory + PLAY_PERIOD_STRIDE * period);
+ 
+ 		for (uint32_t f = 0; f < 960; f++) {
+ 			s[2 * f] = s[2 * f + 1] = tone ? tone_1khz[f % 48] : 0;
+@@ -4337,55 +4393,71 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+ 		playing.handle = gpr.words[0];
+ 		tell("adsp: %u: play: the shared memory mapped on the APM: handle %#x\n", step, playing.handle);
+ 	}
+-	if (!(playing.opened = graph_command(src_port, APM_CMD_GRAPH_OPEN, "open", adsp_spk_graph_open,
+-	    sizeof(adsp_spk_graph_open)))) {
++	if (!(playing.opened = graph_command(src_port, APM_CMD_GRAPH_OPEN, "open (deep buffer)", adsp_spk_deep_open,
++	    sizeof(adsp_spk_deep_open)))) {
+ 		goto fail;
+ 	}
+-	if (!graph_command(src_port, APM_CMD_SET_CFG, "calibration and tags", adsp_spk_graph_cfg, sizeof(adsp_spk_graph_cfg))) {
+-		/* (one parameter a module does not take fails the command; the rest are applied all the same) */
+-		tell("adsp: %u: play: going on regardless\n", step);
++	graph_command_oob(src_port, APM_CMD_SET_CFG, "calibration (deep buffer)", adsp_spk_deep_cfg, sizeof(adsp_spk_deep_cfg));
++	{
++		/* stream MFC 0x40b6: 48 kHz, 32-bit, two channels */
++		uint32_t mfc[7] = { 0x40b6u, 0x08001024u, 12, 0, 48000u, 32u | 2u << 16, 1u | 2u << 16 };
++
++		graph_command(src_port, APM_CMD_SET_CFG, "stream MFC (deep buffer)", mfc, sizeof(mfc));
+ 	}
+ 	{
+-		/*
+-		 * the endpoint's PARAM_ID_MEDIA_FORMAT by APM_CMD_SET_CFG, before the prepare, as mainline's
+-		 * audioreach_shmem_set_media_format() sends it (the data command DATA_CMD_WR_SH_MEM_EP_MEDIA_FORMAT was
+-		 * answered only after the prepare, 2026-10-31): media_format {fixed point, PCM, 18 bytes} + {48000, 16 bits,
+-		 * LSB aligned, 16, q15, little endian, 2, FL FR}
+-		 */
+-		uint32_t mf[4 + 8] = { SPK_WR_EP_IID, PARAM_ID_MEDIA_FORMAT, 30, 0, 1, 0x09001000u, 18, 48000, 16u | 1u << 16,
+-			               16u | 15u << 16, 1u | 2u << 16, 1u | 2u << 8 };
++		/* shared-memory endpoint 0x4001: 48 kHz, 32-bit q31, LSB aligned, interleaved */
++		uint32_t mf[12] = { 0x4001u, 0x0800100Cu, 30, 0, 1, 0x09001000u, 18, 48000u,
++		    32u | 1u << 16, 32u | 31u << 16, 1u | 2u << 16, 1u | 2u << 8 };
+ 
+-		graph_command(src_port, APM_CMD_SET_CFG, "the endpoint's media format", mf, sizeof(mf));
++		graph_command(src_port, APM_CMD_SET_CFG, "the endpoint's media format (deep buffer)", mf, sizeof(mf));
+ 	}
+ 	{
+-		/*
+-		 * the PCM decoder's (0x40bf) and converter's (0x40c0) output: PARAM_ID_PCM_OUTPUT_FORMAT_CFG, as mainline's
+-		 * audioreach_pcm_set_media_format() sets it (not in Xiaomi's ACDB: Android's AGM sets it). Without it the
+-		 * container after them had no buffers when the first samples came: the DSP took an exception in its data
+-		 * handler, a NULL port buffer list (PC 0xb0126f8c, 2026-10-31). {fixed point, PCM, 18 bytes} + {16 bits, LSB
+-		 * aligned, 16, q15, little endian, deinterleaved unpacked (3), 0, 2 channels, FL FR}
+-		 */
+-		uint32_t of[2 * (4 + 8)];
++		/* TDM endpoint 0x4023: 48 kHz, 32-bit, two channels */
++		uint32_t tmf[7] = { 0x4023u, 0x08001017u, 12, 0, 48000u, 32u | 2u << 16, 1u };
++
++		graph_command(src_port, APM_CMD_SET_CFG, "the TDM endpoint's media format (deep buffer)", tmf, sizeof(tmf));
++	}
++	graph_command(src_port, APM_CMD_SET_CFG, "the TDM interface (deep buffer)", adsp_spk_deep_tdm, sizeof(adsp_spk_deep_tdm));
++	{
++		/* PCM decoder 0x4003 and converter 0x4004 output: 32-bit q31, deinterleaved unpacked */
++		uint32_t of[24];
+ 
+ 		for (unsigned m = 0; m < 2; m++) {
+ 			uint32_t *p = of + 12 * m;
+ 
+-			p[0] = m == 0 ? 0x40bfu : 0x40c0u;
++			p[0] = m == 0 ? 0x4003u : 0x4004u;
+ 			p[1] = 0x08001008u;
+ 			p[2] = 30;
+ 			p[3] = 0;
+ 			p[4] = 1;
+ 			p[5] = 0x09001000u;
+ 			p[6] = 18;
+-			p[7] = 16u | 1u << 16;
+-			p[8] = 16u | 15u << 16;
++			p[7] = 32u | 1u << 16;
++			p[8] = 32u | 31u << 16;
+ 			p[9] = 1u | 3u << 16;
+ 			p[10] = 0u | 2u << 16;
+ 			p[11] = 1u | 2u << 8;
+ 		}
+-		graph_command(src_port, APM_CMD_SET_CFG, "the PCM decoder's and converter's output format", of, sizeof(of));
++		graph_command(src_port, APM_CMD_SET_CFG, "the PCM decoder's and converter's output format (deep buffer)", of, sizeof(of));
++	}
++	{
++		/* SPR 0x4163: its path ends at the TDM endpoint, and the session time is reset */
++		uint32_t spr[5] = { 0x4163u, 0x080010C4u, 4, 0, 0x4023u };
++		uint32_t sprr[5] = { 0x4163u, 0x08001B07u, 4, 0, 1u };
++
++		graph_command(src_port, APM_CMD_SET_CFG, "SPR path end (deep buffer)", spr, sizeof(spr));
++		graph_command(src_port, APM_CMD_SET_CFG, "SPR session time reset (deep buffer)", sprr, sizeof(sprr));
++	}
++	{
++		/* volume 0x401f: unity gain, unmute; the speaker's device volume control 0x437e: unmute */
++		uint32_t vol[15] = { 0x401fu, 0x08001035u, 4, 0, 0x2000u,
++		    0x401fu, 0x08001036u, 4, 0, 0,
++		    0x437eu, 0x08001036u, 4, 0, 0 };
++
++		graph_command(src_port, APM_CMD_SET_CFG, "volume unmute (deep buffer)", vol, sizeof(vol));
+ 	}
+ 	if (amp_gain != ~0u) {
++		hakios_cs35l43_clock_6144 = false;   /* speaker: 3.072 MHz TDM */
+ 		playing.amps = hakios_cs35l43_prepare(amp_gain);
+ 		tell("adsp: %u: play: the amplifiers %s (gain %u dB)\n", step, playing.amps ? "SET UP" :
+ 		    "NOT ALL SET UP: they stay off", amp_gain);
+@@ -4411,17 +4483,31 @@ play_in_flight(void)
+ 	return playing.sent - (gpr.written - playing.written0);
+ }
+ 
+-/* the next period to be filled (its samples), and then sent with play_send() */
++/* the next period to be filled (16-bit from spk_fill; converted to 32-bit q31 before it is sent) */
++static int16_t spk_scratch[960 * 2];
++
+ static int16_t *
+ play_next(void)
+ {
+-	return (int16_t *)(playing.memory + 4096 * (playing.sent % PLAY_PERIODS));
++	return spk_scratch;
++}
++
++static void
++play_convert(void)
++{
++	int32_t *dst = (int32_t *)(playing.memory + PLAY_PERIOD_STRIDE * (playing.sent % PLAY_PERIODS));
++
++	for (unsigned i = 0; i < 960 * 2; i++) {
++		dst[i] = (int32_t)spk_scratch[i] << 16;
++	}
++	flush_dcache64((addr64_t)(vm_offset_t)dst, PLAY_PERIOD_BYTES, FALSE);
++	settle();
+ }
+ 
+ static void
+ play_send(void)
+ {
+-	uint64_t address = PLAY_DSP_ADDRESS + 4096 * (playing.sent % PLAY_PERIODS);
++	uint64_t address = PLAY_DSP_ADDRESS + PLAY_PERIOD_STRIDE * (playing.sent % PLAY_PERIODS);
+ 	/* {address, handle, size, timestamp (none), flags 0, no metadata: address, handle, size} */
+ 	uint32_t buffer[11] = { (uint32_t)address, (uint32_t)(address >> 32), playing.handle, PLAY_PERIOD_BYTES, 0, 0, 0, 0, 0, 0, 0 };
+ 
+@@ -4626,9 +4712,10 @@ spk_sink(const int16_t *frames, uint32_t count)
+ 	}
+ 	spk_in.burst_frames += count;
+ 	spk_last_write_us = now;
+-	if (sound) {
+-		spk_last_sound_us = now;
+-	}
++	/* (2026-12-17 deep buffer) any iOS write starts the amps: the DEEP_BUFFER graph had data and periods DONE, but the
++	 * old gate needed a sample above SPK_SILENCE and the amplifiers were never started (0 times). muted is still the volume gate. */
++	(void)sound;
++	spk_last_sound_us = now;
+ 	return taken;
+ }
+ 
+@@ -4928,6 +5015,17 @@ spk_thread(__unused void *parameter, __unused wait_result_t result)
+ 		uint32_t extra_now, generation_now;
+ 		bool muted_now;
+ 
++		{
++			static uint64_t dbg_last;
++
++			if (now - dbg_last >= 2000000) {
++				dbg_last = now;
++				tell("adsp: spk: GATE sounded %llu now-sounded %llu muted %d amps %d given %d on %d busy %d lastwrite %llu frames %llu\n",
++				    spk_last_sound_us, (unsigned long long)(now - spk_last_sound_us), (int)muted, (int)playing.amps,
++				    (int)given_up, (int)on, (int)busy, spk_last_write_us, spk_ios_frames);
++			}
++		}
++
+ 		while (play_in_flight() < 4) {
+ 			uint32_t flight = play_in_flight();
+ 			uint64_t wrote = spk_last_write_us;
+@@ -4937,8 +5035,23 @@ spk_thread(__unused void *parameter, __unused wait_result_t result)
+ 				break;          /* the DSP has enough for now: this period is filled once iOS's next cycle is in */
+ 			}
+ 			spk_fill(play_next(), active, flight);
++			play_convert();
+ 			play_send();
++			if (!on && !busy && !given_up && !muted && playing.amps && spk_last_sound_us != 0 &&
++			    now_us() - spk_last_sound_us < 100000) {
++				/* (2026-12-18) the amplifier check here in the feeder loop: the outer gate never saw a fresh write */
++				starts++;
++				on = true;
++				volume_due = false;
++				spk_amp_ask(SPK_AMP_START, -(int32_t)MIN(below + extra, 800u), starts > 1);
++				busy = true;
++			}
++			if (now_us() - now > 20000) {
++				break;   /* (2026-12-18) give the amplifier gate below a fresh now/sounded: the feeder loop was starving it */
++			}
+ 		}
++		now = now_us();
++		sounded = spk_last_sound_us;      /* (2026-12-18) a write may have come during the feeder loop: do not use the stale snapshot */
+ 		if (done0_us == 0 && gpr.written_us != 0) {
+ 			/* the DSP's first "done" since the path came up: its rate is reckoned from here */
+ 			done0 = last_done = gpr.written;
+@@ -6440,7 +6553,7 @@ voice_session(uint32_t src_port, uint32_t state)
+  */
+ #define APM_CMD_REGISTER_CFG    0x01001008u
+ #define APM_CMD_DEREGISTER_CFG  0x01001009u
+-#define VCAL_PATH               "/private/preboot/voice/voice-cal.bin"
++#define VCAL_PATH               "/hakios/private/preboot/voice/voice-cal.bin"
+ #define VCAL_IOVA               0x30000000ull   /* 2 MB slots 0x180.. of touch's bank (radio ends at 0x30000000, camera from 0x3c000000) */
+ #define VCAL_DSP_ADDRESS        (VCAL_IOVA | 1ull << 32)
+ #define VCAL_STREAM             0x1001u
+@@ -6698,10 +6811,17 @@ voice_graphs(uint32_t src_port)
+ 		wr(tlmm + 0x1000UL * play_pins[i], 1u << 2 | 3u << 6);  /* function 1, 8 mA, no pull (as play_up) */
+ 	}
+ 	{
+-		uint32_t words[5] = { 1, CLOCK_PRI_TDM_IBIT, TDM_BIT_CLOCK, 4, 0 };
++		uint32_t core = PRM_HW_CORE_LPASS;
++
++		/* (2026-12-18) as play_up does: the PRM answered the TDM clock only after the speaker path had voted the core */
++		prm_command(PRM_CMD_REQUEST_HW_RSC, PARAM_ID_RSC_HW_CORE, &core, 1, "voice: the LPASS core voted for");
++	}
++	{
++		uint32_t words[5] = { 1, CLOCK_PRI_TDM_IBIT, VOICE_TDM_BIT_CLOCK, 4, 0 };
+ 
+ 		tdm = prm_command(PRM_CMD_REQUEST_HW_RSC, PARAM_ID_RSC_AUDIO_HW_CLK, words, 5, "voice: the primary TDM bit clock");
+ 	}
++	hakios_cs35l43_clock_6144 = false;  /* (gpu101) voice: 3.072 MHz TDM (2 slots), the speaker PLL; was true at 6.144 */
+ 	amps = hakios_cs35l43_prepare(MIN(gain, 20u));
+ 	bool on_speaker = voice_speaker;
+ 	hakios_cs35l43_earpiece(!on_speaker);
+@@ -6739,14 +6859,45 @@ voice_graphs(uint32_t src_port)
+ 	}
+ 	voice_session(rx, 0);
+ 	{
+-		const uint32_t mf[] = { 0x4023, 0x08001017u, 12, 0, 48000, 0x00030020, 1, 0 };
+-		const uint32_t intf[] = { 0x4023, 0x0800101bu, 0x1c, 0, 0, 0, 0x00010001, 7, 0x00200004, 1, 1, 0 };
++		/* (2026-12-18) pandora qcom,tdm-max-slots=2: 2 channels / slots 0-1 (was 3 / 0-2 = REFUSED 0x13) */
++		const uint32_t mf[] = { 0x4023, 0x08001017u, 12, 0, 48000, 0x00020020, 1, 0 };
++		const uint32_t intf[] = { 0x4023, 0x0800101bu, 0x1c, 0, 0, 0, 0x00010001, 3, 0x200002, 1, 1, 0 };
++
++		/* (2026-12-18) the voice cfg already sets 0x437f 0x08001017 (the same mf); do not send it again, 0x1 */
++		(void)mf;
++		(void)intf;
++		/* (2026-12-18) no TDM interface SET_CFG at all: is the RX start refused without it? */
++	}
++	if (!graph_command(rx, APM_CMD_GRAPH_PREPARE, "voice: RX prepare", rx_list, rx_size)) {
++		goto down;
++	}
++	{
++		/* (2026-12-18) diagnostic: which of the RX subgraphs refuses to start? */
++		for (unsigned i = 0; i < rx_list[4]; i++) {
++			uint32_t one[6] = { GPR_APM_IID, APM_PARAM_ID_SUB_GRAPH_LIST, 8, 0, 1, rx_list[5 + i] };
++			char what[64];
++
++			snprintf(what, sizeof(what), "voice: RX start subgraph %#x", rx_list[5 + i]);
++			graph_command(rx, APM_CMD_GRAPH_START, what, one, sizeof(one));
++		}
++	}
++	{
++		/* (2026-12-18) retry the TDM interface SET_CFG after the per-subgraph starts */
++		/* (2026-12-19) ACDB voice RX tag 0xc0000004, channel key 1: slot_mask 1 (2ch key uses 3).
++		 * LPAIF/interface stay (0,0): data-a-live's 0304 patch shows AGM rewrites the ACDB's
++		 * placeholder interface 1 to the primary TDM 0. */
++		const uint32_t ri[] = { 0x437f, 0x0800101bu, 0x1c, 0, 0, 0, 0x00010001, 1, 0x200002, 1, 1, 0 };
++
++		voice_set(rx, 0x437f, ri, sizeof(ri), "RX TDM interface (slot 0, after subgraph starts)");
++	}
++	{
++		/* (2026-12-19, image 35) the TDM endpoint's own subgraph was REFUSED 0x1 when it was started before
++		 * the TDM interface was set: try that subgraph again now, and say whether it starts. */
++		const uint32_t one[] = { GPR_APM_IID, APM_PARAM_ID_SUB_GRAPH_LIST, 8, 0, 1, 0xb000016a };
+ 
+-		voice_set(rx, 0x4023, mf, sizeof(mf), "RX TDM endpoint 48 kHz 32 bits 3 channels");
+-		voice_set(rx, 0x4023, intf, sizeof(intf), "RX TDM interface (slots 0-2)");
++		graph_command(rx, APM_CMD_GRAPH_START, "voice: RX start subgraph 0xb000016a AFTER the interface", one, sizeof(one));
+ 	}
+-	if (!graph_command(rx, APM_CMD_GRAPH_PREPARE, "voice: RX prepare", rx_list, rx_size) ||
+-	    !(rx_started = graph_command(rx, APM_CMD_GRAPH_START, "voice: RX start", rx_list, rx_size))) {
++	if (!(rx_started = graph_command(rx, APM_CMD_GRAPH_START, "voice: RX start", rx_list, rx_size))) {
+ 		goto down;
+ 	}
+ 	{
+@@ -6856,17 +7007,31 @@ voice_thread(__unused void *parameter, __unused wait_result_t result)
+ 			continue;
+ 		}
+ 		voice_active = true;
+-		tell("adsp: voice: a call wants audio: iOS's speakers' path stopped, its mic held\n");
+-		spk_stop();
+-		for (unsigned ms = 0; ms < 3000 && rec_in_try; ms++) {
+-			sleep_ms(1);
++		{
++			/* (2026-12-19, image 50) voice_keepspk=1: leave the speakers' path (deep buffer graph) running through
++			 * the call, to see whether a system sound still plays during a call (TDM0/amp conflict test). */
++			uint32_t keep = 0;
++			bool stopped_spk = false;
++			PE_parse_boot_argn("voice_keepspk", &keep, sizeof(keep));
++			if (!keep) {
++				tell("adsp: voice: a call wants audio: iOS's speakers' path stopped, its mic held\n");
++				spk_stop();
++				stopped_spk = true;
++			} else {
++				tell("adsp: voice: a call wants audio: voice_keepspk=1: iOS's speakers' path LEFT RUNNING, its mic held\n");
++			}
++			for (unsigned ms = 0; ms < 3000 && rec_in_try; ms++) {
++				sleep_ms(1);
++			}
++			rec_voice = true;
++			rec_try(5);
++			rec_voice = false;
++			voice_active = false;
++			if (stopped_spk) {
++				spk_start();
++				tell("adsp: voice: the call's audio is over: iOS's speakers' path back\n");
++			}
+ 		}
+-		rec_voice = true;
+-		rec_try(5);
+-		rec_voice = false;
+-		voice_active = false;
+-		spk_start();
+-		tell("adsp: voice: the call's audio is over: iOS's speakers' path back\n");
+ 		while (voice_wanted && !voice_stopping) {
+ 			sleep_ms(50);   /* (the graphs ended by themselves: not again for this call) */
+ 		}
+diff --git a/bsd/sys/board/nas.h b/bsd/sys/board/nas.h
+index 5848e96..21a14ff 100644
+--- a/bsd/sys/board/nas.h
++++ b/bsd/sys/board/nas.h
+@@ -6,6 +6,9 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++/* the last Get System Info: does the LTE cell offer 5G, and is this phone kept from it (255: not told) */
++extern uint8_t hakios_nas_nr_available, hakios_nas_nr_restricted;
++
+ struct hakios_nas_state {
+ 	bool registered;
+ 	bool has_signal;
+diff --git a/iokit/Kernel/BoardGPU.cpp b/iokit/Kernel/BoardGPU.cpp
+index 79f2661..ec6ed4e 100644
+--- a/iokit/Kernel/BoardGPU.cpp
++++ b/iokit/Kernel/BoardGPU.cpp
+@@ -246,7 +246,7 @@ gpuRefusalSaid(void)
+ #define GPU_SUBMIT_BO_TRACK     0x8000u         /* a submission's buffer flag (Turnip's darwin transport): named for the surface's
+                                                  * "drawn" mark only, not to be pushed out of the cache here (the plugin does) */
+ #define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */
+-#define GPU_STUCK_MS            3000            /* work in hand and none of it done for so long: the core has stopped, however short the waits */
++#define GPU_STUCK_MS            6000            /* work in hand and none of it done for so long: the core has stopped, however short the waits */
+ #define GPU_ASK_AGAIN_US        200             /* while waiting for the core: how long between two looks at how far it is */
+ #define GPU_PUSH_AGAIN_MS       16              /* a surface is pushed out of the cache again for a submission this long after the last (4 ms was 8 MB a submission, 2.4 GB/s on the home screen; 100 ms left a writer that does not say so stale for a tenth of a second, black or old blocks that flicker: one frame) */
+ 
+@@ -284,6 +284,12 @@ static struct {
+  */
+ #define GPU_OWNERS              512
+ #define GPU_BLAME_S             60
++/*
++ * (2026-12-16) The window server draws everybody's frames, and ending it takes every app along (a respring): the second hang of
++ * its within the minute did that twice on 12-16, after recoveries that had worked. It is ended at the fourth only.
++ */
++#define GPU_BLAME_SERVER        4
++static unsigned gGPUServerHangs;
+ static struct {
+ 	uint32_t fence;
+ 	int32_t pid;
+@@ -350,6 +356,20 @@ gpuBlame(int pid, uint32_t fence)
+ 	if (gGPUGuiltyAt != 0) {
+ 		absolutetime_to_nanoseconds(now - gGPUGuiltyAt, &ns);
+ 	}
++	if (strncmp(name, "backboardd", sizeof(name)) == 0) {
++		bool again = pid == gGPUGuiltyPid && gGPUGuiltyAt != 0 && ns < (uint64_t)GPU_BLAME_S * NSEC_PER_SEC;
++
++		gGPUServerHangs = again ? gGPUServerHangs + 1 : 1;
++		if (gGPUServerHangs < GPU_BLAME_SERVER) {
++			blameSay("HakiosGPU: hang blame v2: the core hung on the window server's submission %u (%u of %u, each within %u s of "
++			    "the first)\n", fence, gGPUServerHangs, GPU_BLAME_SERVER, GPU_BLAME_S);
++			if (!again) {
++				gGPUGuiltyPid = pid;
++				gGPUGuiltyAt = now;
++			}
++			return;
++		}
++	}
+ 	if (pid == gGPUGuiltyPid && gGPUGuiltyAt != 0 && ns < (uint64_t)GPU_BLAME_S * NSEC_PER_SEC) {
+ 		blameSay("HakiosGPU: hang blame v1: %s[%d] HUNG THE GPU AGAIN (submission %u, %llu s after the first): ENDED, so that "
+ 		    "the rest of the system keeps the GPU\n", name, pid, fence, ns / NSEC_PER_SEC);
+diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+index 8b37620..9e26089 100644
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -333,9 +333,15 @@ recStep(void)
+ extern "C" bool hakios_display_scan_start(void);
+ extern "C" bool hakios_display_scan(uint32_t * frame, uint32_t * line);
+ extern "C" bool hakios_display_scan_video(void);
++extern "C" unsigned hakios_display_scan_fail;
++extern "C" unsigned hakios_display_scan_gdscr;
++extern "C" unsigned hakios_display_scan_gdscr_cfg;
++extern "C" unsigned hakios_display_scan_gdscr_after;
++extern "C" unsigned hakios_display_scan_gdscr_cfg_after;
+ static TUNABLE(uint32_t, gScan, "fb_scan", 1);
+ /* fb_scan_lead=US: the first lead from a frame's start to its target, 1000 to 8000 microseconds (default 2000) */
+ static TUNABLE(uint32_t, gScanLeadUs, "fb_scan_lead", 2000);
++static TUNABLE(uint32_t, gScanFloorUs, "fb_scan_floor", 1000);   /* minimum adaptive scan lead, us (diagnostic) */
+ 
+ struct panel_scan {
+ 	bool            ok;
+@@ -348,6 +354,8 @@ struct panel_scan {
+ 	uint32_t        ref_frame;
+ };
+ static struct panel_scan gPanel;
++static unsigned gScanCalibFail;
++static uint64_t gScanCalibNs, gScanCalibReadout;
+ #define SCAN_MARGIN_US  250             /* kept between a band's writing and the readout of it */
+ 
+ static inline uint64_t
+@@ -1856,12 +1864,14 @@ IOMobileFramebuffer::scanCalibrate(void)
+ 	bool counting = false;
+ 
+ 	if (!hakios_display_scan_start()) {
++		gScanCalibFail = 10;
+ 		printf("MiniIOMobileFramebuffer: panel scan: no readout counters on this board: frames written at once\n");
+ 		return;
+ 	}
+ 	gPanel.lines = fPanelHeight;
+ 	while ((now = mach_absolute_time()) < deadline) {
+ 		if (!hakios_display_scan(&frame, &line)) {
++			gScanCalibFail = 11;
+ 			return;
+ 		}
+ 		now = mach_absolute_time();
+@@ -1879,12 +1889,14 @@ IOMobileFramebuffer::scanCalibrate(void)
+ 		IODelay(40);
+ 	}
+ 	if (start == 0) {
++		gScanCalibFail = 13;
+ 		printf("MiniIOMobileFramebuffer: panel scan: no readout seen in 100 ms: frames written at once\n");
+ 		return;
+ 	}
+ 	/* the beginning of a later readout, for the period */
+ 	while ((now = mach_absolute_time()) < deadline) {
+ 		if (!hakios_display_scan(&frame, &line)) {
++			gScanCalibFail = 12;
+ 			return;
+ 		}
+ 		now = mach_absolute_time();
+@@ -1894,8 +1906,11 @@ IOMobileFramebuffer::scanCalibrate(void)
+ 
+ 			absolutetime_to_nanoseconds(period, &ns);
+ 			/* (a command-mode panel's readout takes half a refresh or so; a video panel's is the refresh but its blanking) */
++			gScanCalibNs = ns;
++			gScanCalibReadout = micros(gPanel.line_ticks * fPanelHeight);
+ 			if (ns < NSEC_PER_SEC / 130 || ns > NSEC_PER_SEC / 45 ||
+ 			    gPanel.line_ticks * fPanelHeight >= (hakios_display_scan_video() ? period : period * 9 / 10)) {
++				gScanCalibFail = 15;
+ 				printf("MiniIOMobileFramebuffer: panel scan: implausible (%llu us a refresh, %llu us a readout): "
+ 				    "frames written at once\n", ns / 1000, micros(gPanel.line_ticks * fPanelHeight));
+ 				return;
+@@ -1904,6 +1919,7 @@ IOMobileFramebuffer::scanCalibrate(void)
+ 			gPanel.start = gPanel.ref_start = later;
+ 			gPanel.frame = gPanel.ref_frame = frame;
+ 			gPanel.ok = true;
++			gScanCalibFail = 0;
+ 			printf("MiniIOMobileFramebuffer: panel scan: a refresh every %llu us, read out in %llu us (%llu ns a line): "
+ 			    "frames go to the panel between its readouts, the window server's refresh is the panel's\n", ns / 1000,
+ 			    micros(gPanel.line_ticks * fPanelHeight), micros(gPanel.line_ticks * 1000));
+@@ -1911,6 +1927,7 @@ IOMobileFramebuffer::scanCalibrate(void)
+ 		}
+ 		IODelay(40);
+ 	}
++	gScanCalibFail = 14;
+ 	printf("MiniIOMobileFramebuffer: panel scan: no second readout in 100 ms: frames written at once\n");
+ }
+ /*
+@@ -2883,7 +2900,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ 		fDirect = NULL;
+ 	}
+ 	if (fScanTarget != 0) {
+-		uint64_t up = usToAbs(500), down = usToAbs(100), floor = usToAbs(1000), ceiling = usToAbs(8000);
++		uint64_t up = usToAbs(500), down = usToAbs(100),
++		    floor = usToAbs(gScanFloorUs >= 1000 && gScanFloorUs <= 8000 ? gScanFloorUs : 1000), ceiling = usToAbs(8000);
+ 
+ 		fStatScanFrames++;
+ 		if (fScanLate != 0) {
+@@ -2967,6 +2985,19 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ 			IOLog("MiniIOMobileFramebuffer: of those us %llu copying to the panel; this core at %llu MHz, neon %d\n",
+ 			    copying / fStatFrames / NSEC_PER_USEC, ns != 0 ? 20000ull * 1000 / ns : 0ull, fGroups != NULL);
+ 		}
++		IOLog("MiniIOMobileFramebuffer: fbstate: scan=%u panel=%u lines=%u period=%llu us readout=%llu us line=%llu ns same=%u sameframes=%u over=%u scanframes=%u scanlate=%u lead=%llu\n",
++		    gScan, (unsigned) gPanel.ok, gPanel.lines,
++		    (unsigned long long) (gPanel.ok ? micros(gPanel.period) : 0),
++		    (unsigned long long) (gPanel.ok ? micros(gPanel.line_ticks * fPanelHeight) : 0),
++		    (unsigned long long) (gPanel.ok ? micros(gPanel.line_ticks) : 0),
++		    gSame, fStatSameFrames, gOverLayers, fStatScanFrames, fStatScanLate,
++		    (unsigned long long) micros(fScanLead));
++		IOLog("MiniIOMobileFramebuffer: fbstate2: calib=%u why=%u cns=%llu cread=%llu\n",
++		    gScanCalibFail, hakios_display_scan_fail,
++		    (unsigned long long) gScanCalibNs, (unsigned long long) gScanCalibReadout);
++		IOLog("MiniIOMobileFramebuffer: fbstate3: gdscr=0x%08x gdscrcfg=0x%08x after=0x%08x cfgafter=0x%08x\n",
++		    hakios_display_scan_gdscr, hakios_display_scan_gdscr_cfg,
++		    hakios_display_scan_gdscr_after, hakios_display_scan_gdscr_cfg_after);
+ 		if (fStatSameFrames != 0) {
+ 			/*
+ 			 * (fb_same) frames compared/all, of them unchanged; stripes of the panel not drawn/of those frames; the rows of the
+diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
+index 6a8e702..77128d7 100644
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -40,7 +40,8 @@ extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
+ 
+ static_assert(sizeof(struct minisurf_plane) == 0x80, "plane layout");
+ static_assert(sizeof(struct minisurf_result) == 0x68, "result layout");
+-static_assert(offsetof(struct minisurf_shared, attachments) == 0x30, "shared layout");
++static_assert(offsetof(struct minisurf_shared, attachments) == 0x34, "shared layout");
++static_assert(sizeof(struct minisurf_shared) == 0xb8, "shared layout");
+ static_assert(sizeof(struct minisurf_result) + 20 * sizeof(struct minisurf_plane) == MINISURF_RESULT_MAX, "result size");
+ 
+ /* IOConnectCallMethod selectors of IOSurfaceRootUserClient (Darwin 16.5) */
+@@ -72,8 +73,12 @@ enum {
+ 	kSurfaceMethodEventRemoveListener = 41, /* in the listener */
+ 	kSurfaceMethodDetachModeCode    = 43,
+ 	kSurfaceMethodSetOwnershipIdentity = 44,
++	kSurfaceMethodSetCoreVideoBridgedKeys = 54,     /* in: 12 bytes, then the keys as a binary-serialized array */
++	kSurfaceMethodQueryTransactionList = 58,        /* in: surface, the list's address, its room, 2 more; out: 3 counts */
+ };
+ 
++#define VALUE_HEADER    12      /* the header of a request about values, and of a copy's reply (see returnSeed) */
++
+ /* IOConnectTrap indices */
+ enum {
+ 	kSurfaceTrapIncrementUseCount   = 0,
+@@ -84,10 +89,17 @@ enum {
+ 	kSurfaceTrapRelease             = 5,
+ 	kSurfaceTrapEventWait           = 6,    /* the event's port, the value, a timeout in ms */
+ 	kSurfaceTrapEventSignal         = 7,    /* the event's port, the value */
++	kSurfaceTrapRemoveCoreVideoBridgedValues = 8,   /* the surface, where its new values seed goes */
++	kSurfaceTrapRemoveBulkAttachments = 9,          /* the surface, a mask of the fields */
++	kSurfaceTrapSignalEvent         = 10,
++	kSurfaceTrapAppendTransaction   = 11,           /* the surface, an event's port, a value, whether it writes */
++	kSurfaceTrapPruneTransactionList = 12,          /* the surface */
+ 	kSurfaceTrapCount
+ };
+ 
+ #define kSurfaceLockReadOnly    1u
++#define kSurfaceLockAvoidSync   2u      /* kIOSurfaceLockAvoidSync: "don't wait for the GPU" -- without it a lock waits */
++#define SURFACE_LOCK_GPU_MS     500     /* how long a lock waits for the GPU to finish drawing into the surface (under gpuWait's second, past which a wait reports a hung core) */
+ 
+ #define MINISURF_TABLE_SIZE     16384
+ #define MINISURF_MAX_DIMENSION  16384
+@@ -98,6 +110,15 @@ enum {
+ #define FOURCC(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
+ 
+ static IOLock *         gSurfaceLock;
++/*
++ * The keys CoreVideo bridges between a pixel buffer's attachments and its surface's values (colour primaries, transfer
++ * function and the like), as IOSurfaceSetCoreVideoBridgedKeys (selector 54) names them, once per process that uses
++ * CoreVideo. IOSurfaceRemoveCoreVideoBridgedValues (trap 8) takes those values off a surface, which is how a buffer
++ * handed back to a pool forgets the colour of the picture it held. Unanswered, every process printed
++ * "kIOSurfaceMethodSetCoreVideoBridgedKeys failed: e00002c7" and a buffer kept its attachments when it was reused.
++ * With gSurfaceLock.
++ */
++static OSArray *        gBridgedKeys;
+ static MiniIOSurface *  gSurfaceTable[MINISURF_TABLE_SIZE];     /* index = surface number; [0] unused */
+ static uint32_t         gSurfaceNext = 1;
+ static uint32_t         gSurfaceCount;
+@@ -364,7 +385,7 @@ MiniIOSurface::updateValuesState(void)
+ 		OSSerialize * s = OSSerialize::binaryWithCapacity(4096);
+ 		if (s != NULL) {
+ 			if (values->serialize(s)) {
+-				size = s->getLength() + 8;
++				size = s->getLength() + VALUE_HEADER;
+ 			}
+ 			s->release();
+ 		}
+@@ -526,6 +547,18 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
+ 		onePlane = true;
+ 		lossless = true;
+ 	}
++	/*
++	 * ... and its ten-bit, extended-range kin, kCVPixelFormatType_Lossless_30RGBLE_XR: what a CAMetalLayer of an XR
++	 * format (BGR10_XR_sRGB, 555) is given its drawables in -- the Astronomy wallpaper's. Plain BGRA here as well, which
++	 * is what this port's Metal keeps the 32-bit XR formats in (metal texture.hpp). Left '&w3r', every drawable was
++	 * refused, CoreAnimation asked for new ones without end, and the memory ran out under the whole system (29.11: 212
++	 * surfaces of 6 MB, then the window server, SpringBoard and a dozen daemons ended on SIGBUS).
++	 */
++	if (format == '&w3r') {
++		format = 'BGRA';
++		onePlane = true;
++		lossless = true;
++	}
+ 	ew = dictNumber(props, "IOSurfaceElementWidth", 1);
+ 	eh = dictNumber(props, "IOSurfaceElementHeight", 1);
+ 	bpe = dictNumber(props, "IOSurfaceBytesPerElement", 0);
+@@ -1151,6 +1184,11 @@ class IOSurfaceRootUserClient : public IOUserClient
+ 	IOReturn trapRelease(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
+ 	IOReturn trapEventWait(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
+ 	IOReturn trapEventSignal(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
++	IOReturn trapRemoveBridgedValues(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
++	IOReturn trapRemoveBulkAttachments(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
++	IOReturn trapTransactions(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
++	IOReturn trapUnsupported(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
++	IOReturn methodSetBridgedKeys(const uint8_t * in, size_t inSize);
+ 	MiniSharedEvent * copyEvent(mach_port_name_t name);
+ 	IOReturn mapEvent(MiniSharedEvent * event, uint64_t * address);
+ 	IOReturn methodEventCreate(IOExternalMethodArguments * args);
+@@ -1211,6 +1249,11 @@ IOSurfaceRootUserClient::start(IOService * provider)
+ 	fTraps[kSurfaceTrapRelease].func = (IOTrap) & IOSurfaceRootUserClient::trapRelease;
+ 	fTraps[kSurfaceTrapEventWait].func = (IOTrap) & IOSurfaceRootUserClient::trapEventWait;
+ 	fTraps[kSurfaceTrapEventSignal].func = (IOTrap) & IOSurfaceRootUserClient::trapEventSignal;
++	fTraps[kSurfaceTrapRemoveCoreVideoBridgedValues].func = (IOTrap) & IOSurfaceRootUserClient::trapRemoveBridgedValues;
++	fTraps[kSurfaceTrapRemoveBulkAttachments].func = (IOTrap) & IOSurfaceRootUserClient::trapRemoveBulkAttachments;
++	fTraps[kSurfaceTrapSignalEvent].func = (IOTrap) & IOSurfaceRootUserClient::trapUnsupported;
++	fTraps[kSurfaceTrapAppendTransaction].func = (IOTrap) & IOSurfaceRootUserClient::trapTransactions;
++	fTraps[kSurfaceTrapPruneTransactionList].func = (IOTrap) & IOSurfaceRootUserClient::trapTransactions;
+ 	for (unsigned i = 0; i < kSurfaceTrapCount; i++) {
+ 		fTraps[i].object = this;
+ 	}
+@@ -1794,7 +1837,16 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+ 	return name != 0 ? kIOReturnSuccess : kIOReturnNoMemory;
+ }
+ 
+-/* Requests about values start with the surface number in 8 bytes; the reply to a change is the new seed. */
++/*
++ * Requests about values start with a header of 12 bytes, the surface number in the first 4 (iOS 27's IOSurface: Apple's
++ * framework leaves the rest unwritten, or puts a flag at 8 in a copy); the serialized value or the key follows. The reply
++ * to a change is the new seed; to a copy, the same 12 bytes with the seed at 4, then the serialized value. The header
++ * was 8 bytes in iOS 16.5, which this file was written against: read as such, every value set on iOS 27 was refused (the
++ * serialized array read 4 bytes early), a key lost its first 4 characters and a copy its first 4 bytes, so no value
++ * reached another process or stayed in the one that set it (IOSurfaceSetValue, then IOSurfaceCopyValue in the same
++ * process: nothing), and a copy of a surface's values ended in "IOCFUnserialize: syntax error" and a crash.
++ * (VALUE_HEADER, at the top.)
++ */
+ static IOReturn
+ returnSeed(IOExternalMethodArguments * args, uint32_t seed)
+ {
+@@ -1814,11 +1866,11 @@ IOSurfaceRootUserClient::methodSetValue(IOExternalMethodArguments * args, const
+ 	struct minisurf_client_ref * ref;
+ 	IOReturn ret = kIOReturnBadArgument;
+ 
+-	if (inSize < 12) {
++	if (inSize < VALUE_HEADER + 4) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	memcpy(&sid, in, sizeof(sid));
+-	obj = unserialize(in + 8, inSize - 8);
++	obj = unserialize(in + VALUE_HEADER, inSize - VALUE_HEADER);
+ 	array = OSDynamicCast(OSArray, obj);
+ 	if (array == NULL) {
+ 		OSSafeReleaseNULL(obj);
+@@ -1850,6 +1902,37 @@ IOSurfaceRootUserClient::methodSetValue(IOExternalMethodArguments * args, const
+ 	return ret == kIOReturnSuccess ? returnSeed(args, seed) : ret;
+ }
+ 
++/* The keys after a 12-byte header (IOSurfaceClientSetCoreVideoBridgedKeys leaves it unwritten): every process sends the
++ * same list, the last one is kept. */
++IOReturn
++IOSurfaceRootUserClient::methodSetBridgedKeys(const uint8_t * in, size_t inSize)
++{
++	OSObject * obj;
++	OSArray * keys;
++
++	if (inSize <= 12) {
++		return kIOReturnBadArgument;
++	}
++	obj = unserialize(in + 12, inSize - 12);
++	keys = OSDynamicCast(OSArray, obj);
++	if (keys == NULL) {
++		OSSafeReleaseNULL(obj);
++		return kIOReturnBadArgument;
++	}
++	for (unsigned i = 0; i < keys->getCount(); i++) {
++		if (OSDynamicCast(OSString, keys->getObject(i)) == NULL) {
++			obj->release();
++			return kIOReturnBadArgument;
++		}
++	}
++	IOLockLock(gSurfaceLock);
++	OSArray * old = gBridgedKeys;
++	gBridgedKeys = keys;            /* (obj's reference) */
++	IOLockUnlock(gSurfaceLock);
++	OSSafeReleaseNULL(old);
++	return kIOReturnSuccess;
++}
++
+ IOReturn
+ IOSurfaceRootUserClient::methodRemoveValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize)
+ {
+@@ -1857,7 +1940,7 @@ IOSurfaceRootUserClient::methodRemoveValue(IOExternalMethodArguments * args, con
+ 	struct minisurf_client_ref * ref;
+ 	IOReturn ret = kIOReturnNotFound;
+ 
+-	if (inSize < 9 || in[inSize - 1] != 0) {
++	if (inSize < VALUE_HEADER + 1 || in[inSize - 1] != 0) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	memcpy(&sid, in, sizeof(sid));
+@@ -1865,7 +1948,7 @@ IOSurfaceRootUserClient::methodRemoveValue(IOExternalMethodArguments * args, con
+ 	ref = findRef(sid, false);
+ 	if (ref != NULL && ref->surface->values != NULL) {
+ 		MiniIOSurface * s = ref->surface;
+-		const char * key = (const char *) in + 8;
++		const char * key = (const char *) in + VALUE_HEADER;
+ 
+ 		if (key[0] == 0) {
+ 			s->values->flushCollection();
+@@ -1880,24 +1963,24 @@ IOSurfaceRootUserClient::methodRemoveValue(IOExternalMethodArguments * args, con
+ 	return ret == kIOReturnSuccess ? returnSeed(args, seed) : ret;
+ }
+ 
+-/* The reply: 4 bytes unused, the seed, then the serialized value (a dictionary when all were asked for). */
++/* The reply: 4 bytes unused, the seed, 4 bytes unused, then the serialized value (a dictionary when all were asked for). */
+ IOReturn
+ IOSurfaceRootUserClient::methodCopyValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize)
+ {
+-	uint32_t sid, header[2] = { 0, 0 };
++	uint32_t sid, header[VALUE_HEADER / 4] = { 0, 0, 0 };
+ 	struct minisurf_client_ref * ref;
+ 	OSSerialize * s = NULL;
+ 	IOReturn ret = kIOReturnNotFound;
+ 	uint32_t length = 0, total;
+ 
+-	if (inSize < 9 || in[inSize - 1] != 0) {
++	if (inSize < VALUE_HEADER + 1 || in[inSize - 1] != 0) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	memcpy(&sid, in, sizeof(sid));
+ 	IOLockLock(gSurfaceLock);
+ 	ref = findRef(sid, false);
+ 	if (ref != NULL && ref->surface->values != NULL) {
+-		const char * key = (const char *) in + 8;
++		const char * key = (const char *) in + VALUE_HEADER;
+ 		OSObject * value = key[0] ? ref->surface->values->getObject(key) : ref->surface->values;
+ 
+ 		header[1] = ref->surface->shared()->valuesSeed;
+@@ -1943,31 +2026,38 @@ IOSurfaceRootUserClient::methodCopyValue(IOExternalMethodArguments * args, const
+ }
+ 
+ /*
+- * Colour space, transfer function and the like: a fixed structure kept in the shared page.
+- * The request: the structure, its size, a mask of the fields that changed, the surface number.
++ * Colour space, transfer function and the like: a fixed structure kept in the shared page (attachments), by field,
++ * as iOS 27's IOSurface lays it out (getDirtyMask: which bit names which bytes).
++ */
++static const struct {
++	uint8_t from, to;
++} gBulkFields[22] = {
++	{ 0x00, 0x20 }, { 0x20, 0x30 }, { 0x30, 0x38 }, { 0x38, 0x39 }, { 0x39, 0x3a }, { 0x3a, 0x3b }, { 0x3b, 0x3c },
++	{ 0x3c, 0x3d }, { 0x3d, 0x3e }, { 0x3e, 0x3f }, { 0x3f, 0x40 }, { 0x40, 0x58 }, { 0x58, 0x5c }, { 0x5c, 0x64 },
++	{ 0x64, 0x65 }, { 0x68, 0x70 }, { 0x70, 0x74 }, { 0x65, 0x66 }, { 0x66, 0x67 }, { 0x74, 0x80 }, { 0x80, 0x82 },
++	{ 0x82, 0x84 },
++};
++
++/*
++ * The request (IOSurfaceClientSetBulkAttachments, 0xa0 bytes): the structure (0x84 bytes), its size at 0x88, a mask of
++ * the fields that changed at 0x90, the surface number at 0x98. (iOS 16.5's was 0x88 bytes with the size, mask and
++ * surface at 0x70, 0x78 and 0x80: read so, every iOS 27 request named a surface by a colour's bytes and was dropped.)
+  */
+ IOReturn
+ IOSurfaceRootUserClient::methodSetBulkAttachments(const uint8_t * in, size_t inSize)
+ {
+-	static const struct {
+-		uint8_t from, to;
+-	} fields[15] = {
+-		{ 0x00, 0x20 }, { 0x20, 0x30 }, { 0x30, 0x38 }, { 0x38, 0x39 }, { 0x39, 0x3a }, { 0x3a, 0x3b }, { 0x3b, 0x3c },
+-		{ 0x3c, 0x3d }, { 0x3d, 0x3e }, { 0x3e, 0x3f }, { 0x3f, 0x40 }, { 0x40, 0x58 }, { 0x58, 0x5c }, { 0x5c, 0x64 },
+-		{ 0x64, 0x65 },
+-	};
+ 	uint64_t size, mask;
+ 	uint32_t sid;
+ 	struct minisurf_client_ref * ref;
+ 	IOReturn ret = kIOReturnNotFound;
+ 
+-	if (inSize < 0x88) {
++	if (inSize < 0x9c) {
+ 		return kIOReturnBadArgument;
+ 	}
+-	memcpy(&size, in + 0x70, sizeof(size));
+-	memcpy(&mask, in + 0x78, sizeof(mask));
+-	memcpy(&sid, in + 0x80, sizeof(sid));
+-	if (size > 0x70) {
++	memcpy(&size, in + 0x88, sizeof(size));
++	memcpy(&mask, in + 0x90, sizeof(mask));
++	memcpy(&sid, in + 0x98, sizeof(sid));
++	if (size > sizeof(((struct minisurf_shared *) NULL)->attachments)) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	IOLockLock(gSurfaceLock);
+@@ -1975,9 +2065,9 @@ IOSurfaceRootUserClient::methodSetBulkAttachments(const uint8_t * in, size_t inS
+ 	if (ref != NULL) {
+ 		uint8_t * attachments = ref->surface->shared()->attachments;
+ 
+-		for (unsigned i = 0; i < 15; i++) {
+-			if ((mask & (1ULL << i)) && fields[i].to <= size) {
+-				memcpy(attachments + fields[i].from, in + fields[i].from, fields[i].to - fields[i].from);
++		for (unsigned i = 0; i < sizeof(gBulkFields) / sizeof(gBulkFields[0]); i++) {
++			if ((mask & (1ULL << i)) && gBulkFields[i].to <= size) {
++				memcpy(attachments + gBulkFields[i].from, in + gBulkFields[i].from, gBulkFields[i].to - gBulkFields[i].from);
+ 			}
+ 		}
+ 		ret = kIOReturnSuccess;
+@@ -2015,6 +2105,55 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	return ret;
+ }
+ 
++/* The fields of mask P2 of surface P1's attachments back to nothing (IOSurfaceRemoveBulkAttachments). */
++IOReturn
++IOSurfaceRootUserClient::trapRemoveBulkAttachments(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
++{
++	const uint64_t mask = (uint64_t) p2;
++	struct minisurf_client_ref * ref;
++
++	IOLockLock(gSurfaceLock);
++	ref = findRef((uint32_t) (uintptr_t) p1, false);
++	if (ref != NULL) {
++		uint8_t * attachments = ref->surface->shared()->attachments;
++
++		for (unsigned i = 0; i < sizeof(gBulkFields) / sizeof(gBulkFields[0]); i++) {
++			if (mask & (1ULL << i)) {
++				bzero(attachments + gBulkFields[i].from, gBulkFields[i].to - gBulkFields[i].from);
++			}
++		}
++	}
++	IOLockUnlock(gSurfaceLock);
++	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
++}
++
++/*
++ * IOSurface transactions (iOS 26 and later): a list kept with a surface of the GPU work that reads or writes it, each an
++ * IOSurfaceSharedEvent and the value it reaches when that work is done, which a reader asks for (IOSurfaceQueryTransaction
++ * List, selector 58) to wait on before it reads -- implicit synchronisation for GPUs that run work out of order across
++ * queues. Here the one GPU runs everything from one ring in the order it was sent, and a lock of a surface waits for the
++ * GPU's last work on it (lockCommon): there is nothing a reader has to wait for that the order does not already give,
++ * so the list is always empty, an append is taken and kept nowhere, a prune has nothing to do. Unanswered, the window
++ * server's every frame logged "IOSurfaceQueryTransactionList got non-success return from kernel" as a fault, twice,
++ * each with a state dump: about 110 a second while the wallpaper gallery's icons moved.
++ */
++IOReturn
++IOSurfaceRootUserClient::trapTransactions(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
++{
++	struct minisurf_client_ref * ref;
++
++	IOLockLock(gSurfaceLock);
++	ref = findRef((uint32_t) (uintptr_t) p1, false);
++	IOLockUnlock(gSurfaceLock);
++	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
++}
++
++IOReturn
++IOSurfaceRootUserClient::trapUnsupported(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
++{
++	return kIOReturnUnsupported;
++}
++
+ IOReturn
+ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * args)
+ {
+@@ -2060,6 +2199,7 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+ 	case kSurfaceMethodCopyValue:
+ 	case kSurfaceMethodRemoveValue:
+ 	case kSurfaceMethodSetBulkAttachments:
++	case kSurfaceMethodSetCoreVideoBridgedKeys:
+ 		if (args->structureInputDescriptor != NULL) {
+ 			inMap = args->structureInputDescriptor->map(kIOMapReadOnly);
+ 			if (inMap == NULL) {
+@@ -2076,6 +2216,8 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+ 			ret = methodCopyValue(args, in, inSize);
+ 		} else if (selector == kSurfaceMethodRemoveValue) {
+ 			ret = methodRemoveValue(args, in, inSize);
++		} else if (selector == kSurfaceMethodSetCoreVideoBridgedKeys) {
++			ret = methodSetBridgedKeys(in, inSize);
+ 		} else {
+ 			ret = methodSetBulkAttachments(in, inSize);
+ 		}
+@@ -2122,11 +2264,26 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
+ 		IOLockLock(gSurfaceLock);
+ 		ref = findRef((uint32_t) args->scalarInput[0], false);
+ 		if (ref != NULL) {
+-			ref->surface->shared()->ycbcrMatrix = (uint32_t) args->scalarInput[1];
++			ref->surface->shared()->attachments[MINISURF_ATTACHMENT_YCBCR_MATRIX] = (uint8_t) args->scalarInput[1];
+ 		}
+ 		IOLockUnlock(gSurfaceLock);
+ 		return ref ? kIOReturnSuccess : kIOReturnNotFound;
+ 
++	case kSurfaceMethodQueryTransactionList:        /* (see trapTransactions) none written, none kept, none selected */
++		if (args->scalarInputCount < 1) {
++			return kIOReturnBadArgument;
++		}
++		IOLockLock(gSurfaceLock);
++		ref = findRef((uint32_t) args->scalarInput[0], false);
++		IOLockUnlock(gSurfaceLock);
++		if (ref == NULL) {
++			return kIOReturnNotFound;
++		}
++		if (args->scalarOutputCount != 0) {
++			bzero(args->scalarOutput, args->scalarOutputCount * sizeof(args->scalarOutput[0]));
++		}
++		return kIOReturnSuccess;
++
+ 	case kSurfaceMethodSetOwnership:
+ 	case kSurfaceMethodSetOwnershipIdentity:
+ 	case kSurfaceMethodSetTimestamp:
+@@ -2521,6 +2678,44 @@ IOSurfaceRootUserClient::trapEventWait(void * p1, void * p2, void * p3, void * p
+ 	return ret;
+ }
+ 
++/* The bridged values off surface P1; its values seed, changed or not, to P2. */
++IOReturn
++IOSurfaceRootUserClient::trapRemoveBridgedValues(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
++{
++	const uint32_t sid = (uint32_t) (uintptr_t) p1;
++	const user_addr_t seedOut = (user_addr_t) (uintptr_t) p2;
++	struct minisurf_client_ref * ref;
++	uint32_t seed = 0;
++
++	IOLockLock(gSurfaceLock);
++	ref = findRef(sid, false);
++	if (ref != NULL && ref->surface->values != NULL) {
++		MiniIOSurface * s = ref->surface;
++		bool removed = false;
++
++		for (unsigned i = 0; gBridgedKeys != NULL && i < gBridgedKeys->getCount(); i++) {
++			OSString * key = OSDynamicCast(OSString, gBridgedKeys->getObject(i));
++
++			if (key != NULL && s->values->getObject(key) != NULL) {
++				s->values->removeObject(key);
++				removed = true;
++			}
++		}
++		if (removed) {
++			s->updateValuesState();
++		}
++		seed = s->shared()->valuesSeed;
++	}
++	IOLockUnlock(gSurfaceLock);
++	if (ref == NULL) {
++		return kIOReturnNotFound;
++	}
++	if (seedOut != 0) {
++		copyout(&seed, seedOut, sizeof(seed));
++	}
++	return kIOReturnSuccess;
++}
++
+ IOExternalTrap *
+ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService ** targetP, UInt32 index)
+ {
+@@ -2598,10 +2793,56 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t
+ 	return kIOReturnSuccess;
+ }
+ 
++/* boot-arg surf_sync=0: a lock does not wait for the GPU, as before */
++static TUNABLE(uint32_t, gSurfaceSync, "surf_sync", 1);
++
++/*
++ * A lock waits for the GPU (IOSurfaceLock without kIOSurfaceLockAvoidSync, as Apple's IOSurface does): what a submission
++ * that names the surface's pixels draws is in them once the lock is taken, and out of this processor's cache, so that
++ * the rows read are the GPU's and not lines the cache held from before. Without it SpringBoard took a scene's snapshot
++ * from the surface while backboardd's GPU work for it was still running -- the passes done by then in the JPEG, the
++ * later ones not: Settings' card in the switcher without its title and account cell (29.11), and more often the
++ * busier the GPU. The surface's own `drawn` is the submission (BoardGPU.cpp, as the display's driver waits for it).
++ */
++static void
++surfaceSyncWithGPU(MiniIOSurface * s)
++{
++	const uint32_t fence = s->drawn;
++
++	if (fence == 0 || fence == s->cpuSynced) {
++		return;
++	}
++	if (!MiniIOSurfaceDrawn(s, SURFACE_LOCK_GPU_MS)) {
++		return;                 /* (a GPU that does not answer: the rows as they are, as before) */
++	}
++	if (s->kpixels != NULL) {
++		surfaceMemoryWriteBack(s->kpixels, (vm_size_t) s->info.allocSize);
++	}
++	s->cpuSynced = fence;
++}
++
+ IOReturn
+ IOSurfaceRootUserClient::trapLock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
+ {
+-	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3);
++	const uint32_t sid = (uint32_t) (uintptr_t) p1, options = (uint32_t) (uintptr_t) p2;
++
++	if (gSurfaceSync != 0 && !(options & kSurfaceLockAvoidSync)) {
++		struct minisurf_client_ref * ref;
++		MiniIOSurface * s = NULL;
++
++		IOLockLock(gSurfaceLock);
++		ref = findRef(sid, false);
++		if (ref != NULL && ref->surface != NULL) {
++			s = ref->surface;
++			s->retain();
++		}
++		IOLockUnlock(gSurfaceLock);
++		if (s != NULL) {
++			surfaceSyncWithGPU(s);
++			s->release();
++		}
++	}
++	return lockCommon(sid, options, (user_addr_t) (uintptr_t) p3);
+ }
+ 
+ IOReturn
+diff --git a/iokit/Kernel/MiniIOSurface.h b/iokit/Kernel/MiniIOSurface.h
+index fb2a9f5..eae28f3 100644
+--- a/iokit/Kernel/MiniIOSurface.h
++++ b/iokit/Kernel/MiniIOSurface.h
+@@ -71,6 +71,8 @@ struct minisurf_result {
+ 	uint64_t protectionOptions;             /* 0x60 */
+ };
+ 
++#define MINISURF_ATTACHMENT_YCBCR_MATRIX 0x3a   /* (field 5) */
++
+ /* State that every client reads straight from memory shared with the kernel. */
+ struct minisurf_shared {
+ 	uint64_t registryID;                    /* 0x00 */
+@@ -82,13 +84,21 @@ struct minisurf_shared {
+ 	uint8_t  reserved15[3];
+ 	uint64_t useCount;                      /* 0x18 two 32-bit counters, one per category */
+ 	uint32_t valuesSeed;                    /* 0x20 */
+-	uint32_t ycbcrMatrix;                   /* 0x24 */
++	uint32_t wiringAssertions;              /* 0x24 IOSurfaceClientGetWiringAssertionCount (iOS 16.5: the YCbCr matrix) */
+ 	uint32_t valuesSize;                    /* 0x28 room needed to fetch the values; 0 = none */
+ 	uint8_t  pixelSizeCasting;              /* 0x2c */
+ 	uint8_t  displayable;                   /* 0x2d */
+ 	uint8_t  sysMemOnly;                    /* 0x2e */
+-	uint8_t  reserved2f;
+-	uint8_t  attachments[0x70];             /* 0x30 the "bulk attachments" */
++	uint8_t  dataProperties;                /* 0x2f IOSurfaceClientHasDataProperty's bits */
++	uint8_t  memoryRegionUsed;              /* 0x30 */
++	uint8_t  reserved31[3];
++	/*
++	 * 0x34 the "bulk attachments": colour primaries, transfer function, YCbCr matrix (the byte at 0x3a), chroma
++	 * siting, gamma, HDR metadata..., 22 fields in iOS 27's IOSurface (getDirtyMask), which reads them here and
++	 * nowhere else. iOS 16.5 had 15 of them in 0x70 bytes at 0x30: written there, every surface's colour read as
++	 * shifted by 4 bytes and its YCbCr matrix as another field's byte.
++	 */
++	uint8_t  attachments[0x84];             /* 0x34 */
+ };
+ 
+ struct minisurf_aux {
+@@ -132,6 +142,7 @@ public:
+ 	IOBufferMemoryDescriptor *      snapshot;
+ 	uint32_t                        snapshotSeed;
+ 	uint32_t                        drawn;          /* the GPU's last submission that names the pixels (0: none; BoardGPU.cpp) */
++	uint32_t                        cpuSynced;      /* ... the one a lock last waited for, its rows out of the cache (surfaceSyncWithGPU) */
+ 	/*
+ 	 * The display's driver is copying the pixels to the panel (MiniIOMobileFramebuffer show()): a submission that has the
+ 	 * GPU draw into them waits until it is done (BoardGPU.cpp submit). The window server draws its next frame into the
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 0660ece..e6d7c1e 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -394,9 +394,11 @@ arm_init(
+ 	configure_timer_apple_regs();
+ 	wfe_timeout_configure();
+ 	wfe_timeout_init();
++	loader_checkpoint(70);   /* 2026-12-19 diag: after wfe_timeout */
+ 
+ 	configure_misc_apple_boot_args();
+ 	configure_misc_apple_regs(true);
++	loader_checkpoint(71);   /* 2026-12-19 diag: after configure_misc_apple */
+ 
+ #if HAS_UPSI_FAILURE_INJECTION
+ 	/* UPSI (Universal Panic and Stall Injection) Logic
+@@ -471,7 +473,9 @@ arm_init(
+ 	}
+ #endif
+ 
++	loader_checkpoint(72);   /* 2026-12-19 diag: before ml_parse_cpu_topology */
+ 	ml_parse_cpu_topology();
++	loader_checkpoint(73);   /* 2026-12-19 diag: after ml_parse_cpu_topology */
+ 
+ 
+ 	boot_cpu_id = ml_get_boot_cpu_number();
+@@ -502,6 +506,7 @@ arm_init(
+ 	 * preemption level is not really meaningful for the bootstrap thread.
+ 	 */
+ 	thread->machine.preemption_count = 0;
++	loader_checkpoint(74);   /* 2026-12-19 diag: before the old checkpoint 44 */
+ 	loader_checkpoint(44);
+ 	cpu_bootstrap();
+ 	loader_checkpoint(13);

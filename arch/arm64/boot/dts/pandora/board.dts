@@ -1,0 +1,63 @@
+/dts-v1/;
+
+// pandora. Started by tools/boards.py new; the values below are from the live tree of the phone
+// (opencore dump / pandora.dts and the earlier iOS 16.7.16 port of the same phone).
+// Every value here is to be checked against the device before it is relied on (Documentation/porting.md).
+/ {
+	name = "pandora";                       // what the loader puts in /chosen/darwin-board
+	description = "Xiaomi 17 Pro (pandora)";
+	soc = "sm8850";
+
+	// Nothing yet: a feature is listed once its driver has been seen to work on this board
+	// (Documentation/porting.md goes through them in the order to try).
+	features = <>;
+
+	backlight {
+		type = "dcs";
+		panel-mode = "command";
+		min = <7>;
+		max = <0x3fff>;
+		restore = <916>;
+		bytes = <2>;
+		byte-order = "msb-first";
+	};
+
+	buttons {
+		pon = <0x013>;
+		pon-name = "the PMK8850's power-on block";
+		volume-up-tlmm = <101>;
+	};
+
+	rtc {
+		peripheral = <0x061>;
+		name = "the PMK8850's RTC";
+	};
+
+	mic {
+		codec-reset = <161>;
+	};
+
+	// The port's own partition, cut from the end of Android's userdata (tools/userdata-carve.py):
+	// the system image at its start, the kernel's data part from write-first on (ufs_write=1).
+	// The final GPT uses the fixed unique GUID below (DARWIN_UNIQUE); keep this and
+	// firmware/pandora/darwin.json in step with it.
+	storage {
+		type-guid = "7c3457ef-0000-11aa-aa11-00306543ecac";
+		unique-guid = "17be25c9-336f-4a36-910e-05f1804d1951";
+		first-lba = <111850496>;
+		last-lba = <128627706>;
+		write-first = <2042368>;
+	};
+
+	loader {
+		fb-base = <0xFC800000>;         // the phone's splash framebuffer (data-a-live: 0xfc800000, 0x2b00000)
+	};
+
+	// (2026-12-16) Mu-Silicium, ported from the Xiaomi 17 Pro Max (popsicle) package: same SM8850
+	// memory layout, FD place and XNU payload region. The UEFI build is in firmware/pandora/uefi/.
+	uefi {
+		fd-base = <0xC6900000>;
+		fd-size = <0x300000>;
+		header-version = <4>;
+	};
+};
