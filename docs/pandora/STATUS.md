@@ -2571,3 +2571,7 @@ Next steps (in order):
 - 上游 [09473e1](https://github.com/melvincarroz/ios-hyper/commit/09473e1) 的「iPhone 储存空间」修复已移植到构建和注入流程。独立 dylib 在原工具链编译通过，只注入 `spaceattributiond`，尚待打包和真机验收。
 - Image 70 主屏刷新周期约 8.29 ms，约为 120 Hz。直接扫描统计为 0，仍走显示复制路径。上游 [ca6a179](https://github.com/melvincarroz/ios-hyper/commit/ca6a179) 的 Wi-Fi 80 MHz 与 [f227861](https://github.com/melvincarroz/ios-hyper/commit/f227861) 的蓝牙高速立体声分别涉及无线关联和控制器固件启动，可各自移植测试。
 - 上游用户指南使用非 HyperOS 槽作为持久菜单入口。现有 xnu-uefi picker 读取较老 SPMI PMIC GPIO，Pandora 则用 TLMM GPIO 101 作音量加。菜单应先复用上游 SM8850 按键实现，在 RAM 镜像验收双方向键和电源键，再考虑持久化。
+
+- 70b 日志已保存（4,111,420 B）。SpringBoard 注入清单列了候选库，整次运行无 `hakios-island:` 初始化日志。Mac 确认两个 70b 候选 dylib 无签名，打包时漏过了正常 root 构建的 ad hoc 签名步骤，无法用 70b 评价图标减负是否执行。70b 后段仍多次 10–16 FPS，显示端等 GPU 约 42–61 ms/帧，驱动约 15–17 ms/帧。
+- 70c 用 image 70 的原始灵动岛 dylib，保留图标诊断减负，加入储存空间库，并按正常构建路径对两个新库做 ad hoc 签名。成品 SHA-256 为 `71e435953ccb47e783518e6ed6ec5f64209eb6fc3bc5f2d6f6c5b565ab2e2274`，Mac 和 Lima 校验一致。待临时启动确认药丸与储存空间页面。
+- 手机已回 HyperOS `OS4.0.10.0.XBLCNXM`，槽 `_a`。只读检查 `gsi_tool status` 返回 `normal`，当前无已安装 DSU，`/data` 可用 198 GiB。按上游预留空间规则，64 GB 或 128 GB 可进入候选范围。上游 Pandora 脚本仍将此支持标为实验，要求先验证 RAM 启动。现有系统仍从独立 `darwin` 分区启动，本轮未创建 DSU。
