@@ -2562,3 +2562,12 @@ Next steps (in order):
 - Pandora 已有主屏、触摸、Metal → Vulkan、Wi‑Fi、蓝牙、LTE 和基础扬声器及麦克风。图形需要继续验证桌面帧率、黑块和零拷贝扫描输出。5 GHz 80 MHz、蓝牙音乐、5G、短信和热点需要逐项验收。VoLTE 下行暂缓，背屏只保留既有探针。
 - 振动在当前镜像通过 `no_haptics=1` 暂关，以维持已验证的待机响铃。手电筒、相机、面容、传感器和 GPS 需按 Pandora 的器件、配置与实际功能分别验证。低电量功能涉及调频，当前轮次暂缓。
 - 四项启动菜单与实体键可沿现有 loader 做 RAM 测试。完整的无电脑冷启动还需要持久启动入口和单独验证 HyperOS 回退，当前只允许临时启动。
+
+### 70b 测试与后续上游候选
+
+- 70b 的 SHA-256 为 `77eecf8fe638a6ba65698213cba66397485570591e43e1695edf21a48616f3e3`，通过 Fastboot 临时启动。比对 148 个 APFS 路径、内容、权限、所有者及压缩状态，确认只有灵动岛与图标诊断两个 dylib 的内容改变，内核与启动参数沿用 70。
+- 用户报告灵动岛可能完全消失。后续候选恢复 70 的整份灵动岛实现，保留图标诊断减负。原报告的启动时药丸短暂成方块仍待定位。
+- 上游 [b6cd1ea](https://github.com/melvincarroz/ios-hyper/commit/b6cd1ea) 避免 QuartzCore 空二进制归档触发重复解码，并引入跨启动管线缓存。70 台架日志确认 QuartzCore 归档被打开为空，Lima 的 metal2vulkan 仍是 624bab3，故新图形栈需单独构建测试。后续 [d97c8e7](https://github.com/melvincarroz/ios-hyper/commit/d97c8e7) 在新版本缓存永久性 pipeline 拒绝，可随该候选评估。
+- 上游 [09473e1](https://github.com/melvincarroz/ios-hyper/commit/09473e1) 的「iPhone 储存空间」修复已移植到构建和注入流程。独立 dylib 在原工具链编译通过，只注入 `spaceattributiond`，尚待打包和真机验收。
+- Image 70 主屏刷新周期约 8.29 ms，约为 120 Hz。直接扫描统计为 0，仍走显示复制路径。上游 [ca6a179](https://github.com/melvincarroz/ios-hyper/commit/ca6a179) 的 Wi-Fi 80 MHz 与 [f227861](https://github.com/melvincarroz/ios-hyper/commit/f227861) 的蓝牙高速立体声分别涉及无线关联和控制器固件启动，可各自移植测试。
+- 上游用户指南使用非 HyperOS 槽作为持久菜单入口。现有 xnu-uefi picker 读取较老 SPMI PMIC GPIO，Pandora 则用 TLMM GPIO 101 作音量加。菜单应先复用上游 SM8850 按键实现，在 RAM 镜像验收双方向键和电源键，再考虑持久化。
