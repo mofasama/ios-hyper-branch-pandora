@@ -2582,3 +2582,7 @@ Next steps (in order):
 - Mac 安装脚本适配 Pandora 显式开关与文件大小读取。Lima 中 Install 组 6 项通过。完整的上游 updater 测试依赖 Popsicle 板文件，当前分支没有该文件。
 - 70c DSU 验证镜像使用 root_apfs=ufs_dsu、ufs_write=0、var_store=0，SHA-256 为 f595f9f8509374286a0f0126310930eb1b21cbd9c73db9793ce0936805ecbc72。首次仅验证从 DSU 引导，原系统分区及 DSU 中的数据区均不作为写入目标。
 - 上游 AdrenoMetal bfb49d4 与 metal2vulkan 13d88d6e 在独立目录编译并链接为 HakiosMetal。候选镜像 SHA-256 为 9678e38732e9eda7632eb4e933bae35eb27a3d811e127db8a86c2d7d5ab984a0，APFS 逐文件对比确认只换了签名后的 HakiosMetal 模块。源码见 feat/pandora-upstream-metal。
+
+- 64 GB DSU 安装成功，Android 回到 HyperOS 后为 installed、disabled。本轮不使用 Android 的带文件系统视图做 APFS 校验。上游安装脚本的上传校验已通过，loader 启动时通过正常 DSU 路径读取。
+- 按用户指示首次直接用新版 Metal 的 DSU 镜像。日志显示旧 loader 没能发布 /dev/ufs_dsu，启动停在挂载根卷。Android 的 lp_metadata 验证后给出 4,163 个 system_gsi 区段，总量 64,000,000,000 B，超过旧 loader 的 4,096 项容量。
+- 移植上游 4493ec65be960fd7bf61ecff5361fd49ebc3ed96 到 xnu-uefi，保留 Pandora 的 watchdog 喂狗调用。现有 xnu-uefi.patch 后应用 xnu-uefi-dsu-extents.patch。上游 loader_dsu_test 通过，包括跨窗口的 9,000 区段测试。新镜像 hakios-xnuefi-70c-dsu-metal-map.img 的 SHA-256 为 dd52a86fadce2affc34b93745fc20d70f818e98dccd369a7c187814ec7d4e6da。

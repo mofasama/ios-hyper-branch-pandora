@@ -1,0 +1,110 @@
+diff --git a/arch/arm64/boot/src/dsu_extents.c b/arch/arm64/boot/src/dsu_extents.c
+--- a/arch/arm64/boot/src/dsu_extents.c
++++ b/arch/arm64/boot/src/dsu_extents.c
+@@ -1,7 +1,9 @@
+ /* Part of the loader (included by loader.c, not compiled alone): where the DSU image lies in userdata: Android's lp_metadata, read. */
+ /* (the DSU image's place on the storage: see "oem dsu" below) */
+ static efi_status dsu_read(efi_block_io *data, uint64_t offset, uint64_t n, uint8_t *dest);
+-#define DSU_MAX_EXTENTS 4096
++/* (ios-hyper 12-14) 4096 was too few: a 128 GB DSU on a tester's fuller userdata came in ~8700 extents (lp_metadata of
++ * 214 KB), and the phone then started with no system. 65536 extents: 1 MiB of table, a metadata of ~1.5 MB. */
++#define DSU_MAX_EXTENTS 65536
+ #define LP_GEOMETRY_MAGIC 0x616c4467u
+ #define LP_HEADER_MAGIC   0x414c5030u
+ 
+@@ -10,6 +12,9 @@
+ } dsu_extent[DSU_MAX_EXTENTS];
+ static unsigned dsu_extents;
+ static uint64_t dsu_bytes;
++/* why the last lp_metadata with a system_gsi was not taken (dsu_find says it when none was) */
++static const char *dsu_refused;
++static uint64_t dsu_refused_n;
+ 
+ /*
+  * A 64-bit number of the metadata, a byte at a time: an extent is 24 bytes packed, so its sector (at 12)
+@@ -40,6 +45,7 @@
+ 	header_size = *(const uint32_t *)(h + 8);
+ 	tables_size = *(const uint32_t *)(h + 44);
+ 	if (header_size < 128 || header_size > 256 || tables_size > room - 4096 - header_size) {
++		dsu_refused = "its tables are longer than the window read", dsu_refused_n = tables_size;
+ 		return 0;
+ 	}
+ 	t = h + header_size;
+@@ -64,6 +70,8 @@
+ 		first = *(const uint32_t *)(e + 40);
+ 		n = *(const uint32_t *)(e + 44);
+ 		if (n == 0 || n > DSU_MAX_EXTENTS || (uint64_t)first + n > en) {
++			dsu_refused = n > DSU_MAX_EXTENTS ? "system_gsi has more extents than the loader takes" : "its extent list is not right";
++			dsu_refused_n = n;
+ 			return 0;
+ 		}
+ 		/* every extent looked at before one is taken: a copy refused half way leaves the table of the one before it whole */
+@@ -73,6 +81,7 @@
+ 
+ 			/* (not "sector + count > userdata_sectors": a start or a length near 2^64 makes that sum small) */
+ 			if (*(const uint32_t *)(ex + 8) != 0 /* linear */ || count > userdata_sectors || sector > userdata_sectors - count) {
++				dsu_refused = "an extent is not linear or lies outside userdata", dsu_refused_n = x;
+ 				return 0;
+ 			}
+ 		}
+diff --git a/arch/arm64/boot/src/dsu_place.c b/arch/arm64/boot/src/dsu_place.c
+--- a/arch/arm64/boot/src/dsu_place.c
++++ b/arch/arm64/boot/src/dsu_place.c
+@@ -4,7 +4,12 @@
+ dsu_find(efi_block_io **userdata_out)
+ {
+ 	efi_block_io *meta = partition_named("metadata"), *data = partition_named("userdata");
+-	uint64_t bs, meta_bytes, chunk = sizeof(ufs_buffer), found = 0;
++	/*
++	 * (ios-hyper 12-14) read in windows of the buffer's size, each one STEP after the last: a copy starting in a window's
++	 * first STEP bytes is parsed there with the rest of the window after it, so a metadata of up to (window - STEP) bytes
++	 * is always whole (64 KB of overlap before: a 214 KB one starting late in a window was refused, and seen in no other)
++	 */
++	uint64_t bs, meta_bytes, chunk = sizeof(ufs_buffer), step = chunk / 4, found = 0, seen = 0;
+ 	uint64_t first_bytes = 0, first_extents = 0;
+ 	static uint8_t first_table[sizeof(dsu_extent)];         /* (the first copy's extents, each later one compared with them) */
+ 
+@@ -14,20 +19,24 @@
+ 	}
+ 	bs = meta->media->block_size;
+ 	meta_bytes = (meta->media->last_block + 1) * bs;
+-	for (uint64_t at = 0; at < meta_bytes; at += chunk - 64 * 1024) {
++	dsu_refused = NULL;
++	for (uint64_t at = 0, last = 0; at < meta_bytes && !last; at += step) {
+ 		uint64_t n = meta_bytes - at < chunk ? meta_bytes - at : chunk;
+ 
+-		wdt_pet();                  /* (2026-12-19 diag: the scan of 64 MiB is longer than the watchdog) */
+-
++		wdt_pet();  /* Keep the watchdog alive during the metadata scan. */
+ 		n -= n % bs;
++		last = at + n == meta_bytes;      /* (this window reaches the end: every copy in it is parsed here, and no more windows) */
+ 		if (EFI_ERROR(meta->read_blocks(meta, meta->media->media_id, at / bs, n, ufs_buffer))) {
+ 			print("dsu: metadata read failed at %x\n", at);
+ 			return 0;
+ 		}
+-		/* only blocks in the first part of the window start a copy: the last 64 KB are read again next time */
+-		for (uint64_t b = 0; b + 4096 <= n && (b < chunk - 64 * 1024 || at + n == meta_bytes); b += 4096) {
+-			if (*(const uint32_t *)(ufs_buffer + b) != LP_GEOMETRY_MAGIC ||
+-			    !dsu_parse(ufs_buffer + b, n - b, (data->media->last_block + 1) * data->media->block_size / 512)) {
++		/* only blocks in the window's first STEP bytes start a copy: the rest is read again by the next windows */
++		for (uint64_t b = 0; b + 4096 <= n && (b < step || last); b += 4096) {
++			if (*(const uint32_t *)(ufs_buffer + b) != LP_GEOMETRY_MAGIC) {
++				continue;
++			}
++			seen++;
++			if (!dsu_parse(ufs_buffer + b, n - b, (data->media->last_block + 1) * data->media->block_size / 512)) {
+ 				continue;
+ 			}
+ 			print("dsu: lp_metadata at %x of metadata: system_gsi %d bytes in %d extents, the first at sector %x\n",
+@@ -43,7 +52,10 @@
+ 		}
+ 	}
+ 	if (found == 0) {
+-		print("dsu: no lp_metadata with a system_gsi in the metadata partition\n");
++		if (dsu_refused != NULL) {
++			print("dsu: an lp_metadata with a system_gsi was refused: %s (%d)\n", dsu_refused, dsu_refused_n);
++		}
++		print("dsu: no lp_metadata with a system_gsi in the metadata partition (%d geometry blocks seen)\n", seen);
+ 		return 0;
+ 	}
+ 	*userdata_out = data;
