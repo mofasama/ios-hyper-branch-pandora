@@ -104,15 +104,19 @@ esac
 SIZE=$((GB * 1000000000))         # (decimal GB, as phones count them: Settings shows exactly 64/128/256 GB)
 STORE=$((2042368 * 4096))         # where iOS's data begins (bsd/dev/board/ufs.c UFS_WRITE_FIRST): the image must end before
 [ -s "$IMG" ] || die "no $IMG"
-isz=$(stat -c %s "$IMG")
+isz=$(wc -c < "$IMG" | tr -d "[:space:]")
 [ $((isz % 4096)) = 0 ] || die "$IMG is not whole 4 KB blocks"
 [ "$isz" -lt "$STORE" ] || die "$IMG ($isz bytes) reaches iOS's data area at $STORE"
 [ "$(adb get-state 2>/dev/null | tr -d '\r')" = device ] || die "no phone in HyperOS on adb"
-[ "$(ad shell getprop ro.product.device)" = popsicle ] || die "this is not a Xiaomi 17 Pro Max (popsicle)"
+case "$(ad shell getprop ro.product.device)" in
+	popsicle) ;;
+	pandora) [ "${PANDORA_SYSTEM:-0}" = 1 ] || die "Pandora DSU is experimental. Set PANDORA_SYSTEM=1 to install." ;;
+	*) die "the connected device is neither popsicle nor pandora" ;;
+esac
 [ "$(su_ 'id -u')" = 0 ] || die "no root for the shell (grant \"Shell\" in KernelSU/Magisk)"
 status=$(su_ 'gsi_tool status' | sed -n 1p)
 [ "$status" != installed ] || die "this phone already has a DSU (gsi_tool status: installed). To put a new system image on it and keep iOS's data: tools/ios-hyper/phone/update-system.py. To replace it (iOS's data goes with it): adb shell su -c 'gsi_tool wipe', then run this again"
-free=$(su_ "df $R/data | tail -1" | awk '{print $4 * 1024}')   # (toybox df: 1K blocks; -B1 is not supported)
+free=$(su_ "df $R/data | tail -1" | awk '{printf "%.0f\n", $4 * 1024}')   # (toybox df: 1K blocks; -B1 is not supported)
 need=$((SIZE + isz))
 free_gb=$((free / 1000000000)); need_gb=$((need / 1000000000))
 [ "$free" -gt $((need + 16 * 1024 * 1024 * 1024)) ] ||
