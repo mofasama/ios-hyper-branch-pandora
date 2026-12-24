@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 FD_BASE, FD_SIZE = 0xC6900000, 0x300000
-PAYLOAD_BASE, PAYLOAD_MAX = 0xE0600000, 0x04000000
+PAYLOAD_BASE, PAYLOAD_MAX = 0xE0600000, 0x08000000
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--mu', required=True, help="uefi/build.sh's Mu-Silicium tree")

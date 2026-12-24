@@ -127,7 +127,7 @@ What the live tree says (checked with `tools/boards.py compare` and dtc):
   exit 0, for the flash (past the fastboot RAM limit). It still says languages `en yue zh`; the
   `HakiosMetal.bundle` symlink is present but the HakiosMetal plugin was not built (no Turnip/Metal).
 - HakiOS identity seed for pandora generated and kept in the VM at
-  `~/.config/hakios/identity/pandora` (serial <redacted>); use `identity=<seed>` in the boot args.
+  `~/.config/hakios/identity/pandora` (serial <device>); use `identity=<seed>` in the boot args.
 
 ## User chose B (darwin partition), backup + carve plan (2026-12-16 18:50)
 
@@ -206,7 +206,7 @@ What the live tree says (checked with `tools/boards.py compare` and dtc):
   block 0; readback hash identical.
 - OpenCore Darwin EFI rebuilt with the new kernel/loader, RootImage `root26-darwin.apfs`, Identity
   DeviceTree, boot args `-v cpus=7 bootcpu=1 sb_delay=8 console_screen=1 console_scale=2
-  launchd_unsecure_cache=1 thermal=0 identity=6f75218ed05406cb root_apfs=ufs_darwin ufs=2
+  launchd_unsecure_cache=1 thermal=0 identity=<local> root_apfs=ufs_darwin ufs=2
   ufs_write=1 untethered=1`. The host OpenCore validator forbids `ufs_write=1` (RAM-boot rule); a
   local test switch `HAKIOS_ALLOW_STORAGE_WRITES=1` was added to `Library/OcConfigurationLib.py`
   (default still forbids it) and the EFI then validates (PayloadBase warning only). The boot image
@@ -333,7 +333,7 @@ What is now ready:
   loader, the pandora kernel `xnu-12377-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/
   mach.development.bcm2837`, `root26-darwin.apfs` and cmdline:
   `-v cpus=7 bootcpu=7 sb_delay=8 console_screen=1 console_scale=2 launchd_unsecure_cache=1
-  thermal=0 identity=6f75218ed05406cb root_apfs=ufs_darwin ufs=2 ufs_write=1 untethered=1
+  thermal=0 identity=<local> root_apfs=ufs_darwin ufs=2 ufs_write=1 untethered=1
   var_store=1 loader_return_after=60` (211 chars). The loader adds `rd=md0` and `ufs_shared_pa=`
   itself. `identity` seed file is `~/.config/hakios/identity/pandora` = 6f75218ed05406cb.
 - VM `firmware/pandora/uefi/device-tree.dtb` and `build/ios-hyper/boot/payload.bin` staged.
@@ -612,8 +612,8 @@ Next steps (in order):
 - Planned boot args: `gpu=1 metal=1 metal_m2v=1` (plus touchscreen=1 buttons=1 syna_iovdd=1,
   autounlock=0). metal_procs= only for other processes; the window server (where CA crashed) is
   shown the device by default. metal27.sh also builds Mesa's compiler via tools/mk-mesa.sh.
-- Build env: LLVM=/usr/lib/llvm-21/bin, SDK=/home/irena.guest/theos/sdks/iPhoneOS16.5.sdk,
-  LDID=/home/irena.guest/theos/toolchain/linux/iphone/bin/ldid, Rust 1.99.1 + aarch64-apple-ios
+- Build env: LLVM=/usr/lib/llvm-21/bin, SDK=<workspace>/theos/sdks/iPhoneOS16.5.sdk,
+  LDID=<workspace>/theos/toolchain/linux/iphone/bin/ldid, Rust 1.99.1 + aarch64-apple-ios
   installed; VM proxy http://192.168.5.2:7877 works for the git/cargo fetches. 44 GB free.
 - Next after GPU plugin: repack root without losing the working rc.jobs, rebuild payload/boot.img
   with GPU args, boot, check for GPU/Metal start logs and whether app opens stop respringing.
@@ -691,7 +691,6 @@ Next steps (in order):
   levels (to 1050). gpu8_speed=15 invalid; log27 still hang. HakiOS comment mentions
   0xe8 for the Pro Max (its gpu_bins has 0xdd/0xfc/0x111, no 0xe8; comments inconsistent).
   To use 1200 would need adding the gfx.lvl 0x1c0 power level to the pandora DT properly.
-- Direct display attempt (video <video file>, frames in
   artifacts/video7/sheet_01..03.jpg): patched backlight.c DD_PANEL_W/H to 1220x2656 and allowed
   board "pandora" in hakios_dd_show's board guard. Boot 02:25:27-02:30:20 showed giant rainbow
   color-band corruption + still 8 hang blame. log28: `direct: swap ... 1320x2868 BGRA`
@@ -1641,7 +1640,7 @@ Next steps (in order):
   (old no-USB image kept in the same dir as UEFI-mivendor-nousb.img, sha 2e8070d7...).
   Saved to downloads/xnu-uefi-pandora-build/Darwin-OpenCore/mivendor/ (EFI/, REPORT.md, UEFI-mivendor.img,
   uefi-adb-log-20261218.txt).
-- fastboot boot -> **`adb devices` shows UEFI000001 device**; `adb shell info` + `adb shell log` work:
+- fastboot boot -> **`adb devices` shows <device> device**; `adb shell info` + `adb shell log` work:
   "USB: its power, clocks and PHY, steps 0x35" (53), controller id 0x33313130, "its stream passes the IOMMU ... 0x3",
   "USB: on the bus. DSTS 0x820001", "USB: a computer has chosen it, bytes a packet 0x200", adb version 1000001.
   => the M31 eUSB2 PHY + SM8850 GCC steps are sufficient for USB 2 adb. QMP SS PHY NOT started (driver is USB2 only)
@@ -1684,7 +1683,7 @@ Next steps (in order):
   ios-hyper/arch/arm64/boot/dts/pandora {board.dts,soc.dtsi}) to xnu-uefi, rebuild loader, then the loader can
   boot a kernel: it is "the UEFI recovery" one and waits for a kernel over USB (tools/ios/...). Also the HakiOS
   kernel (ios-hyper xnu-12377-hakios mach.development.bcm2837 + root.apfs/flashboot.apfs) is the payload for it.
-- Phone: xnu-uefi-05 is running (UEFI000001) at time of writing; `adb reboot` to go back to Android.
+- Phone: xnu-uefi-05 is running (<device>) at time of writing; `adb reboot` to go back to Android.
 
 ## 2026-12-19 00:42-01:00 — xnu-uefi loader: pandora board, mpidr, loader_block 192; HakiOS still returns to Android
 - Board package for xnu-uefi: arch/arm64/boot/dts/pandora copied from HakiOS; removed what its schema lacks
@@ -1722,7 +1721,7 @@ Next steps (in order):
   05 = 03 + "-v" in boot-args (BootLogo cleared; screen shows loader/kernel log) -> waiting for screen report.
   The darwin log area (2 MB at 4096-block 2042368) still holds the old gpu101 log after all attempts -> no new
   log written (loader fails before its log write, or the HakiOS loader under OpenDuet never runs).
-- Isolation: `opencore uefi efi-hakios` (loader only, base 0xb0000000, new loader) works: adb UEFI000001 in ~9 s,
+- Isolation: `opencore uefi efi-hakios` (loader only, base 0xb0000000, new loader) works: adb <device> in ~9 s,
   log says "platform pandora" (was qemu-virt). So OpenDuet + new loader OK.
 - Files: host /tmp/hakios-xnuefi-0{1..5}.img, VM ~/uefi-work/hakios-xnuefi-0{1..5}.img, efi-hakios, efi-hakios2.
   Host /tmp/xnu-uefi has all code edits (uncommitted).
@@ -1815,7 +1814,6 @@ Next steps (in order):
 - NEXT: add a ufs_uic(opcode,arg1,arg3,*out) helper to OpenDuet.c ufs_start: after link startup DME_GET PA_TXGEAR/
   RXGEAR/PWRMODE/ACTIVE?X and print; then try the HS gear change above (gear 4, 2 lanes, HS rate B), re-read gear.
   If gear change succeeds, the 0.5 MB/s should become ~hundreds MB/s and the boot may complete.
-- State at end: phone back on Android (a14d1044); user went to sleep. efi-hakios boot-args currently: (no -v)
   ... ufs_scm=0 fw=0 loader_return_after=600 ufs_bench=1 ... (remove ufs_bench=1 for normal boots!)
 
 ## 2026-12-19 12:37-13:10 — SUCCESS: UIC power-mode change (PWM -> HS gear 4) fixes the 0.5 MB/s UFS; HakiOS boots to iOS UI
@@ -1829,9 +1827,8 @@ Next steps (in order):
       ACTIVETXDATALANES(0x1560)=2, TXTERMINATION(0x1569)=1, HSSERIES(0x156A)=2 (rate B), PA_PWRMODE(0x1571)=0x11
     -> HCS UPMCRS = 1 (PWR_LOCAL, success); then TXGEAR/RXGEAR = 4/4, PWRMODE = 0x11 (FAST_MODE).
   With HS: boot goes to SpringBoard within ~4 min (cputop: 345 processes, backboardd, SpringBoard, Preferences...;
-  log 1.5 MB), user photo shows iOS 27.0 Settings/About (iPhone 11, serial <redacted>). Before: 0.5 MB/s and stuck at
   launchd. So the gear change was THE missing piece.
-- Image 32 still had loader_return_after=600 (run ended 13:03, loader adb UEFI000001; log read via `adb shell log`).
+- Image 32 still had loader_return_after=600 (run ended 13:03, loader adb <device>; log read via `adb shell log`).
 - image 33 = image 32 with loader_return_after removed (persistent): booted 13:05, user confirms HakiOS iOS is up
   at 13:10 (no loader return). Boot-args now: ... var_apfs=1 ufs_scm=0 fw=0 (no -v, no ufs_bench, no loader_return_after).
 - Remaining/deferred: voice TDM (3.072MHz ineffective) parked; the debug checkpoint calls in arm_init.c and the
@@ -1839,7 +1836,7 @@ Next steps (in order):
 
 ## 2026-12-19 13:15-13:45 — voice test again under xnu-uefi boot (image 34, loader_return_after=900, 3.072 MHz voice clock)
 - Image 34 = image 33 config + loader_return_after=900. Boot 13:18:20 -> iOS ~13:22 -> user called 10000 -> loader
-  returned 13:34:18 (adb UEFI000001); log = 1,549,709 bytes (saved /tmp/xnuefi-34-adb-log.txt).
+  returned 13:34:18 (adb <device>); log = 1,549,709 bytes (saved /tmp/xnuefi-34-adb-log.txt).
 - Same voice failure: everything reports DONE and "THE CALL'S AUDIO IS UP after 766 ms: the earpiece (top amplifier ON,
   gain 13 dB, 0/8 dB under 0), mics 1-3"; iOS asked LOUDSPEAKER then earpiece; call ended by iOS after 4336 ms
   (user hung up); no sound.
@@ -1857,7 +1854,7 @@ Next steps (in order):
   the one-subgraph start AFTER the interface config and log its status); (b) TDM 1ch instead of 2ch (data-a-live's
   working receiver graph was 1 channel 32 bits); (c) compare the voice graph against data-a-live's working receiver
   graph (StreamRX Voip_Rx + Handset 0xA2000004 + Voip_MBDRC 0xAC000003, TDM 1 channel).
-- Phone after the 900 s return: loader adb UEFI000001 (13:34); image 33 is the persistent one.
+- Phone after the 900 s return: loader adb <device> (13:34); image 33 is the persistent one.
 
 ## 2026-12-19 16:06-16:10 — handoff pickup; image 44 = 1-slot voice TDM experiment (built, not yet flashed)
 - Read HANDOFF_PROMPT.md + the tail of STATUS.md. Confirmed /tmp/xnuefi-43-adb-log.txt (16:04) has TWO calls
@@ -1876,7 +1873,7 @@ Next steps (in order):
   `/tmp/hakios-xnuefi-44.img` (100663296 B, sha256 278afd102857d5cac5d31dbc625b8b40080e82a1cdf6d00220aa14ace604c2a9). Verified with `opencore info`: cmdline contains
   `loader_return_after=600 voice_tdm_ch=1` (474 bytes total, below BOOT_LINE_LENGTH 608). config.plist restored
   to the baseline boot args immediately after packing; image 43 remains the last persistent/test image.
-- Phone is at loader adb `UEFI000001` with the 600 s log from image 43 already saved. Image 44 has NOT been
+- Phone is at loader adb `<device>` with the 600 s log from image 43 already saved. Image 44 has NOT been
   flashed/booted: user preference is to agree the plan first and avoid long silent waits. Next: `adb reboot` ->
   Android -> `adb reboot bootloader` -> `fastboot boot /tmp/hakios-xnuefi-44.img`; user makes one call after
   SpringBoard is up; at ~600 s read `adb shell log > /tmp/xnuefi-44-adb-log.txt` and check the new `TDM 1 ch`
@@ -1904,7 +1901,7 @@ Next steps (in order):
   sm8850_adsp_voice.h; backup sm8850_adsp_voice.h.before-1ch), rebuilt kernel, packed+booted with 600s; log
   /tmp/xnuefi-44-adb-log.txt: same all DONE (three calls), still no sound (user 16:13). So channel count not it.
   All voice steps report DONE (0) and the amp state is the same as the working speaker path; the data path itself
-  (VCPM/modem side or graph wiring) is the unknown. Phone at UEFI000001 after 44's return (16:21:57).
+  (VCPM/modem side or graph wiring) is the unknown. Phone at <device> after 44's return (16:21:57).
 
 - 16:24 user confirms: during the image-44 call the OTHER SIDE HEARS THE MIC (uplink OK). So modem<->DSP VCPM voice
   works, TX (codec DMA / SoundWire mic) works. The break is only the downlink: modem -> VCPM -> RX graph ->
@@ -1940,7 +1937,7 @@ Next steps (in order):
   itself despite the identical register report.
 
 ## 2026-12-19 16:30-16:42 — image 45 TESTED: still silent. ACDB interface/slot theory EXHAUSTED
-- User said "来吧": `adb reboot bootloader` from Android a14d1044 -> `fastboot boot /tmp/hakios-xnuefi-45.img`
+- User said "来吧": `adb reboot bootloader` from Android <device> -> `fastboot boot /tmp/hakios-xnuefi-45.img`
   (OK, 2.4 s). Loader returned 16:41:36 (~660 s); log `/tmp/xnuefi-45-adb-log.txt`, 1,549,751 bytes, TWO calls
   (line 7105 and 12726). **USER: STILL NO SOUND** (earpiece and speakerphone).
 - Log confirms the slot_mask change took effect: `RX TDM interface (slot 0, after subgraph starts): DONE (status 0)`;
@@ -1963,10 +1960,10 @@ Next steps (in order):
       speaker deep-buffer graph but with GPIO174 routed to the earpiece (isolate graph vs. hardware);
   (d) revisit GPIO174 / hakios_cs35l43_earpiece(): confirm the top amp output actually reaches the earpiece in
       this port (the register report is identical to the speaker path, which is not a discriminator).
-- Phone: loader adb UEFI000001 at 16:41:36. Image 45 not persistent (still has loader_return_after=600).
+- Phone: loader adb <device> at 16:41:36. Image 45 not persistent (still has loader_return_after=600).
 
 ## 2026-12-19 16:46-16:58 — lock-screen-sound discriminator (image 45 reflash) + USER PIVOT
-- Reflashed the SAME image 45 (no code change): Android a14d1044 -> bootloader -> `fastboot boot` OK. Asked user
+- Reflashed the SAME image 45 (no code change): Android <device> -> bootloader -> `fastboot boot` OK. Asked user
   to call 10000 then quick-tap power to lock (lock screen sound = deep-buffer speaker graph) and listen.
   **User: "没有声音" (no sound)** and during the same window no audible system sound either.
 - Loader returned 16:58:02 (~650 s); log `/tmp/xnuefi-45-lock-adb-log.txt` 1,549,762 bytes. This run had
@@ -1981,7 +1978,7 @@ Next steps (in order):
   3. "去github拉取仓库的资源修一下metal驱动" / "看一下metal是否可用" — check whether Metal works; pull resources
      from GitHub to fix the Metal driver if needed.
   4. "诊断日志修复" — fix/complete the diagnostic logging (esp. for scheduler/dvfs/GPU observability).
-- Phone: loader adb UEFI000001 at 16:58:02. Boot args unchanged: cpus=7 bootcpu=7 scmi_perf=2 gpu8_speed=9
+- Phone: loader adb <device> at 16:58:02. Boot args unchanged: cpus=7 bootcpu=7 scmi_perf=2 gpu8_speed=9
   gpu8_gmu=5 thermal=0 metal=1 metal_m2v=1 ... loader_return_after=600 (image 45).
 
 ## 2026-12-19 17:00-17:10 — smoothness/dvfs/Metal diagnostic (offline, from /tmp/xnuefi-45-adb-log.txt)
@@ -2122,7 +2119,7 @@ Next steps (in order):
 - VERIFY PLAN (not yet run): boot image 46, let the 600 s timer expire, read log; success = no more
   "archive does not fit in its slot" / "this save came to nothing", and a "the saver has finished" line.
   /private/var persistence across a SECOND boot is the real proof (icons/Metal cache survive).
-- Phone: was Android a14d1044 at 17:04 (then adb state empty at 17:10). Image 46 NOT flashed yet (user said
+- Phone: was Android <device> at 17:04 (then adb state empty at 17:10). Image 46 NOT flashed yet (user said
   "先不刷，继续别的" at 17:19).
 - **KEY REALIZATION (17:20): image 46 fixes THREE things at once, no K90/NativeMetal port needed.** Read
   HakiosMetalCA.m cache logic (lines 611/612/3307-3336): the plugin ALREADY has the pipeline-stage cache and seed
@@ -2168,7 +2165,7 @@ Next steps (in order):
   in VM). Boot-args len 467 (limit 608). Log /tmp/xnuefi-50-adb-log.txt (return 18:28:07): **no A CALL in the window** —
   only `adsp: voice: READY`. So the keepspk change was NOT exercised by a call in that log (user's "两个都不响" answer
   likely refers to the previous test / 49). → **TODO tonight: re-test image 50 with a call + system tone during call**.
-- State at 18:28: phone UEFI000001 (loader adb) after image 50's timer; boot-args currently include voice_keepspk=1 and
+- State at 18:28: phone <device> (loader adb) after image 50's timer; boot-args currently include voice_keepspk=1 and
   loader_return_after=600; efi-hakios root.apfs -> root26-darwin-varstore4g.apfs; kernel = image-50 build
   (image-46 + voice_keepspk gate). Packed images host /tmp: …49,50.
 
@@ -2206,7 +2203,7 @@ Next steps (in order):
   - ⇒ 2 W is the firmware default; a fix = new SOCCP/GLINK battery-manager driver (Linux qcom_battmgr has SOCCP +
     charge control patches) or the small trial: enable loader `uefi-charger`/`battery-uefi` + `battery=1` in the
     xnu-uefi boot args (read-only firmware view; might let the firmware's own charging logic engage — unknown).
-- Current phone: UEFI000001 loader adb, boot-args still voice_keepspk=1, loader_return_after=1800 (image 51 config).
+- Current phone: <device> loader adb, boot-args still voice_keepspk=1, loader_return_after=1800 (image 51 config).
 
 ## 2026-12-20 16:20-16:30 — image 52 (battery=1 + uefi-charger): firmware has NO Qualcomm charger protocols; boot-args overflow
 - board.dts: features += battery-uefi, loader += uefi-charger; loader rebuilt (platforms.h pandora `.uefi_charger = 1`);
@@ -2217,11 +2214,11 @@ Next steps (in order):
     SOC etc. unsigned max).
   - **`the boot arguments are 23 characters past the 607 the kernel takes, from "r=1800 battery=1 rd=md0": not started`**
     → battery=1 (11) + battery_shared_pa=0x… (37, added by the loader when battery=1) overflowed BOOT_LINE_LENGTH 608;
-    kernel did not start; phone sat in loader adb (UEFI000001). (Baseline is only ~25 chars under the limit once the
+    kernel did not start; phone sat in loader adb (<device>). (Baseline is only ~25 chars under the limit once the
     loader's own additions are in: adding anything must be counted.)
 - Reverted: board.dts back (no battery-uefi, no uefi-charger), loader rebuilt, config.plist restored from
   config.plist.before-battery52 (image-51 boot args incl. voice_keepspk=1), packed image 53, booted 16:24:11 from
-  a14d1044 fastboot. Phone: HakiOS running image 53 (return timer 1800 → ~16:54 loader adb).
+  <device> fastboot. Phone: HakiOS running image 53 (return timer 1800 → ~16:54 loader adb).
 - Charging conclusion: only a real SOCCP pmic-glink battery-manager driver (new code) can set charge limits;
   firmware route not available.
 
@@ -2238,7 +2235,309 @@ Next steps (in order):
 
 ## 2026-12-20 16:45 — GitHub publish (in progress)
 - User asked to publish the project to GitHub: repo `mofasama/ios-hyper-branch-pandora`, public, code+docs.
-- No GitHub credentials on this host (no gh, no ssh key). User will provide a PAT token.
 - Repo prep: ios-hyper branch pandora committed (d22e15b); docs/pandora/{STATUS.md,HANDOFF_PROMPT*.md,patches/*} added.
   Patches: xnu-uefi (based on oosexgang/xnu-uefi @ 5dd464a) and xnu-12377-hakios (based on HakiOS kernel @ 41a643f).
-  Serial <redacted> → <redacted>; host paths → <workspace>.
+  Serial <device> → <redacted>; host paths → <workspace>.
+
+## 2026-12-20 17:28 — image 54: the [TF-NOSOUND] text = CAPI_PCM_TDM media format: num_channels 2 VS 1; image 55 sets the RX MFC outputs to mono
+- image 54 (boot 16:57:44, timer 1800) → loader adb 17:27:44; log /private/tmp/xnuefi-54-adb-log.txt
+  (1,549,765 B, saved 17:28:44; 5 `A CALL`, 163 `adsp: voice` lines).
+- The late-answer dump printed text 5 times (lines 4343, 5910, 8963, 12075, 12666), right after
+  `VCPM session (0x8001166 = 0): DONE`:
+  `adsp: gpr: a late answer (token 0, not 0xab6b): opcode 0x2001005, 113 bytes: 0x2d46545b 0x4f534f4e 0x5d444e55 0x50414320
+   "[TF-NOSOUND] CAPI_PCM_TDM: Media format val fail. rate: 48000 VS 48000, bit width: 32 VS 32, num_channels 2 VS 1."`
+- Diagnosis: RX TDM 0x437f media format is 1ch (0x00010020, since image 44) and the TDM interface slot_mask is 1 (image 45),
+  but the APM `VCPM + the RX MFCs' output (through the APM)` set gives the two RX MFCs (iid 0x465b, 0x41dd; param
+  0x08001024 PARAM_ID_MFC_OUTPUT_MEDIA_FORMAT, 12 bytes) 2 channels: `{48000, 0x00020020, 0x00020001}`
+  (bit_width 32 + num_channels 2 + channel mapping {L,R}). → the TDM's received media format is 2ch vs its set 1ch.
+- Fix attempt (image 55): both MFC outputs → `{48000, 0x00010020, 0x00000001}` (bit_width 32, num_channels 1, mapping [1]).
+  sm8850_dsp.c lines 6855-6856 (backup sm8850_dsp.c.before-rxmfc1ch-1220). Rebuilt kernel (20844120 B) 17:31; packed
+  image 55 /private/tmp/hakios-xnuefi-55.img (sha256 18d2ed10cc619f0f…, 452 B boot-args, loader_return_after=1800,
+  root.apfs → root26-darwin-varstore4g.apfs). Booted 17:32:02 (<device> → Android 17:31:46 → bootloader →
+  fastboot boot OK 2.433 s). Poll job bash-2753635c07ac4416 → /private/tmp/xnuefi-55-adb-log.txt (due ~18:02).
+- Next: if the num_channels message disappears and sound arrives → done; if still silent, look at the other
+  CAPI_PCM_TDM strings (data format received %d vs set %d; PCM TDM_Drv active slots vs num channels).
+
+## 2026-12-20 17:00-17:25 — GitHub repo cleanup + history squashed to ONE commit
+- Repo mofasama/ios-hyper-branch-pandora: main branch deleted (only pandora); upstream README/Documentation/3 HANDOFF
+  prompts removed; root README = 17 Pro port page with "来处" note; docs/pandora/{STATUS.md,patches/*}; Bluetooth added
+  to the working list (commits 13b949b…09bb296).
+- User saw upstream commit messages "ios-hyper: iOS 27 on the Xiaomi 17 Pro Max" on untouched files (root commit
+  9dade6e) and asked to squash: now ONE orphan commit `bb35a61 HakiOS on Xiaomi 17 Pro (pandora, SM8850): port from
+  ios-hyper` (no parents; tree b2cd25f2…). `git push -f` (from orphan 6efd3f9) hung then failed HTTP 408; created the
+  root commit + force-updated refs/heads/pandora via GitHub REST API instead; local branch reset to bb35a61.
+  local backup branch backup-pre-squash = 09bb296 (old 71-commit history).
+
+## 2026-12-20 18:26 — image 56: the 1ch RX MFC fix verified (TF-NOSOUND gone, 7 calls); log ring loses the middle → keep_words
+- image 55 log (18:03) has NO `A CALL`: not because no call happened. The kernel log is 1536 KB = 256 KB head + 1024 KB ring;
+  the retained tail was only 17:59:23–18:02:54, with the marker `[... the log between the first 256 KB and the last 1 MB was dropped ...]`
+  (same marker in image 54's log, line 3010). The 17:44 call fell into the dropped middle → image 55's result was inconclusive.
+- image 56 = image 55 kernel + boot-args only: `loader_return_after=600`, appended `keep_words=voice,NOSOUND`
+  (476 chars; backup efi-hakios/OC/config.plist.before-keepwords56). keep_words adds matching lines to the 96 KB `loader_keep`
+  list (osfmk/arm64/loader_return.c: prefixes + words; survives the ring). Packed 18:14 (sha256 7ff3a385…),
+  fastboot boot 18:15:45; loader returned 18:26:41; /private/tmp/xnuefi-56-adb-log.txt 1,549,793 B.
+- Result: `TF-NOSOUND` 0, `late answer` 0, `A CALL` 7 (lines 4359, 8997, 9342, 10131, 11008, 11346, 12128),
+  `THE CALL'S AUDIO IS UP` 7, `adsp: voice` 265; each call has the LOUDSPEAKER/earpiece switching lines and teardown
+  (`the call's graphs are down (11011 ms after they began)` at 4905). The 1ch RX MFC media-format fix works (the firmware
+  accepts the graph now). RX start subgraph 0xb000016a still REFUSED 0x1 before the interface, DONE on retry (same as before).
+- Next: user reports whether the call has sound now.
+
+## 2026-12-20 18:39 — pause (user: "修完了bug，我们就先到这儿，我们晚上再继续"); next lead: milos-linux voice journal
+- Since image 56: user says still no sound; image-56 log shows 7 complete calls, 0 TF-NOSOUND, all graphs DONE — RX MFC 1ch
+  fix is accepted by the firmware, so the remaining silence is downstream of graph setup.
+- New lead from web: Catcrafts/milos-linux (Fairphone 6, SM7635, AudioReach) commit messages: "the modem's voice stack
+  needs ... reach the ADSP's service-registry notifier / audio service to attach the vocoder to a VCPM voice session.
+  Without forwarding, every voice graph starts cleanly but the modem never streams a single mailbox packet - calls stay
+  silent both ways (see journal/calls.md 2026-07-07/08)." Repo: https://forgejo.catcrafts.net/Catcrafts/milos-linux
+  (default branch combined-stable; branch 'voice' exists; 1.4M commits, 5.9 GiB — do not clone whole history).
+  Other commit subjects seen: "voice-proto: AMDB module pre-loading, longer cmd timeout", "VCPM rejects TX-side cal
+  (EBADPARAM) while accepting byte-identical RX cal", "Grow the region to 8 MiB (the stock sequence registers a 6.4 MiB ...)".
+  NOT yet read: journal/calls.md.
+- Phone at 18:39 on Android (adb <device>), no HakiOS running. Image 56 was the last boot (18:15:45) — after 600 s it
+  returned to loader.
+
+## 2026-12-20 21:33–21:55 — 静态审查 AUDIO_BUG_AUDIT.md（通话下行 + 来电铃声；未改源码）
+- 用户给的 AUDIO_BUG_AUDIT 任务：只静态分析，不改源码、不重打包。结果写到 `ios-pandora/AUDIO_BUG_AUDIT.md`。
+- 材料：源码快照（VM 工作树 sm8850_dsp.c 8113 行，已拷到 /private/tmp/audio-audit-src：sm8850_dsp.c, sm8850_adsp_voice.h,
+  cs35l43.c, mpss.c, audio.c, board*.h…）；HAL 插件 ios-hyper/components/audio/audio_plugin.c、components/calls/inject_calls.m；
+  可读原始日志只有 boot-recordings/varstore 的 kernel-log119 (gpu98 系统声恢复) 与 kernel-log107 (12-18 17:00 来电窗口)；
+  image 45–56 的 /tmp 日志已失。
+- BUG-AUDIO-001 结论：AP 侧命令全部 DONE（image 56: A CALL 7, TF-NOSOUND 0），上行有声音、蓝牙也无声、keepspk 无效
+  ⇒ 最可能 **VCPM 的 RX 没有把 modem 的下行 PCM 送进 RX graph**（不是 TDM 之后的环节）。次选 TDM 1 slot/3.072MHz
+  帧结构与 CS35L43 ASPRX1 的 slot 布局不符。验证：①把 TX mic PCM 临时接 0x437f TDM（loopback boot arg）判别
+  「TDM→功放」是否好；②读 VCPM 状态/计数；③看 /mpss modem 日志；④重抓 HyperOS 通话 GPR 命令。
+- BUG-AUDIO-002 结论：log107 的来电是**通话中呼叫等待**（17:00:11 INCOMING, 17:00:24 接起），窗口内 0 条
+  `hakios: audio: playing` / 0 条音量设置；普通短信/锁屏铃声已好（log119). inject_calls.m:827 supportsRinging YES、
+  reportNewIncomingCallWithUUID 217、回调 229。HAL 只注册 4 个 device（audio_plugin.c:245-250: Speaker, Hawking,
+  Actuator, Codec）。最可能 **VirtualAudio 的 Ringtone(crng) 路由建不起来 → 请求根本没到 HAL**（fuxi 的 crng 同样 failed），
+  次选 callservicesd 没发播放。**缺一次待机来电的日志**：看有没有 audio: playing 就能区分；再开 VirtualAudio 路由日志。
+- 注意：公开仓库的 drivers/board/sm8850_dsp.c 与 patches 是 16:37 快照（7948 行，不含 image 55/56 的 1ch 修复）。
+
+## 2026-12-20 21:33-22:10 — AUDIO-DIAG-PHASE-02（只读）：三份诊断报告
+- 用户任务书：只读静态分析（不改源码/不构建/不刷机），产出 AUDIO_RX_DIAGNOSIS.md / RINGTONE_ROUTE_DIAGNOSIS.md /
+  AUDIO_NEXT_ACTIONS.md（均已写入 ios-pandora/）。源码：VM ~/ios-pandora/xnu-12377-hakios（branch hakios,
+  HEAD 41a643f 脏），拷到 /private/tmp/audio-audit-src（sm8850_dsp.c sha 7b3ff30a…, 8113 行）。
+- 关键新发现：voice_session(rx,0/4) 发的 0x0800116b 不是 “VCPM session state”，是 VCPM_PARAM_ID_CAL_KEYS
+  （payload：vsid + 4 对 key/value；0x08001166(VOLUME_LEVEL)=0/4, 0x080011b6(VOL_BOOST)=0, 0x08001167(BWE)=0,
+  0x0800116d=1 含义未知）。0x080011bc=VCPM_PARAM_ID_VSID（0x11c05000=VOICEMMODE1），0x08001310=
+  VCPM_PARAM_ID_TX_DEV_PP_CHANNEL_INFO（{vsid,3}）。依据：Qualcomm Dragonwing VCPM API 文档（vcpm.html）。
+  **代码里从未发过任何 VCPM RX 会话状态/使能量**；NUM_VOL_STEPS(0x0800116c)/TIMING/CLK_CTRL 等从未发送（未知是否必需）。
+- 全部控制面 DONE（image 56：A CALL 7、TF-NOSOUND 0、THE CALL'S AUDIO IS UP 7）；没有任何数据面计数/读回
+  （全树无 APM_CMD_GET_CFG/GET_STATE 调用）→ Graph 启动成功 ≠ PCM 在流。H1 首选仍未证实；H2/H3 未排除。
+- BUG-AUDIO-002：只有 log107 有 INCOMING（通话中呼叫等待，17:00:11 report / 5574 ringing accepted /
+  13 s 内无 audio: playing 或 volume 行 / 接听后 17:00:31,17:00:34 有 2 条 playing 是 UI 声）。待机来电日志未做。
+  HAL 设备表仅有 Speaker(out2+in2)/Hawking(in1)/Actuator(out1)/Codec(in1 only)（audio_plugin.c 245-251）。
+  pandora 无 crng 路由日志；上一条 AUDIO_BUG_AUDIT 里的 “crng 路由最可能” 只是类比（fuxi），本轮降为未证实。
+  inject_calls.m 827 setSupportsRinging:YES、无 ringtoneSound、无 AVAudioSession 代码。
+- 下一步（待批准）：V1 待机来电日志测试（需扩 keep_words 到 audio/cs35l43/spk/crng/ringtone + 更长 timer）；
+  V2 VCPM 读回（GET_CFG ACTIVE_CAL_KEYS 等，需新增诊断代码）；V3 TDM/图统计；V4 modem 语音日志；V5 新 gprcap。
+  明确不做 TX→RX loopback。**未改任何源码/未构建/未刷机**。
+
+## 2026-12-20 22:10-22:20 — 阶段2 读回能力只读检查；准备 image 57（待机来电，仅 boot-args）
+- 按用户截图的三阶段计划（阶段1 待机来电日志；阶段2 读回能力；阶段3 才定位根因）继续只读检查，写 AUDIO_READBACK_PHASE2.md。
+- GPR 接收通路可用：gpr_input() 3835-3903（header[4]=token, header[5]=opcode；token==awaited 时拷 payload 进
+  gpr.words[64]=256B，超长截断；否则 late-answer dump 48 字）；gpr_ask() 3907-3943；graph_command() 3959-3990
+  等 GPR_BASIC_RSP_RESULT 0x02001005 words[0]=opcode words[1]=status。APM_CMD_GET_SPF_STATE 0x01001021 已用于启动
+  (7133)，响应 0x02001007 words[0]=state（1 ready）——现有读回范例。全树无 APM_CMD_GET_CFG 调用。
+- APM_CMD_GET_CFG 0x01001007 / APM_CMD_RSP_GET_CFG 0x02001000 / apm_cmd_rsp_get_cfg_t 只有 uint32 status（Dragonwing
+  APM API 文档）。请求 payload 结构公开文档没有；Linux audioreach.h 只有宏，q6apm.c 不用。⇒ 请求格式 [UNKNOWN]，
+  要发一次探针试。
+- VCPM 文档可读回项：ACTIVE_CAL_KEYS 0x080011C1（"applications processor uses to query active calibration keys for
+  each voice call subgraph"；payload {sg_id, num_max_ckv_pairs, num_ckv_pairs, {cal_key_id,value}[]}）；事件 GRAPH_OPEN
+  0x080011AF / GRAPH_CLOSE 0x080011B0（需注册），PROPERTY TAG_INFO 0x080011B2；NUM_VOL_STEPS 0x0800116C、CLK_CTRL
+  0x080011AE 等是 set。我们只用过 VSID 0x080011BC 与 TX_DEV_PP_CHANNEL_INFO 0x08001310（SET）。
+- 无数据面统计接口：Linux audioreach.h 无 stats 参数；我们的 gpr.written/read 只数 shared-mem 端点，语音走 TDM
+  不计。⇒ H2 无现成读回；能查的是 H1（VCPM cal/VSID 是否生效）。
+- 方案 V2a：通话中（THE CALL'S AUDIO IS UP 之后）发一次 GET_CFG 探针（16B apm_cmd_header + {num_param_id_cfg=1,
+  module_instance_id=4(VCPM), param_id=0x080011C1, param_size=0} 或 apm_module_param_data 数组），打印 gpr.opcode/
+  length/words 前 16 字，看回 0x02001000 还是 0x02001005+status → 确定请求格式；V2b 再读 ACTIVE_CAL_KEYS。
+  未实施（要新写诊断代码，待批准）。
+- 为阶段1 准备 image 57（只改 boot-args，无源码改动）：loader_return_after 600→900；keep_words
+  voice,NOSOUND → voice,NOSOUND,ringtone,crng,audio:,cs35l43,spk,playing,vibrat,calls（530 字 ≤607）。
+  config 备份 OC/config.plist.before-ringtest57；打包 ~/uefi-work/hakios-xnuefi-57.img（100663296B，sha 前缀
+  9e6825ff3cd4506b），拷到 host /private/tmp/hakios-xnuefi-57.img。内核未重编（=image56 的 17:30 源码）。
+- 手机不在线（adb devices 空，22:13）；image 57 未 boot。等用户接上手机后 fastboot boot 57 → 待机等另一台手机
+  打入 → 响 10s 挂断 → 等 900s 到点 → 读 log（不可提前重启，否则丢日志）。
+
+## 2026-12-20 22:24 — 用户指示：先跑 image 57 待机来电；不改源码、V2a 暂缓
+- 用户：先跑 image 57 只测待机来电，不同时改源码；保留完整日志（CallKit、crng、playing、音频输出记录）；
+  V2a 暂缓（先确认 GET_CFG 请求格式和安全性，避免未知请求影响 DSP）；做好版本备份（56/57 完整 SHA-256，可回退）；
+  先拿可靠证据再动代码，不贪快同时改多处。
+- 备份：artifacts/audio-images-2026-12-20/{hakios-xnuefi-56.img, hakios-xnuefi-57.img, SHA256SUMS.txt}
+  56 = 7ff3a3851c1066aa732a7024429abb969acf2f5399a67d0f524b934f21d09392
+  57 = 9e6825ff3cd4506beba58e856e770d848b55db21cbe07c22ef5e1af95de7ce9e
+  （VM ~/uefi-work 同两份也在）。
+- 22:24 adb devices 为空；开始轮询等手机接入 → 然后 fastboot boot /private/tmp/hakios-xnuefi-57.img。
+- 22:25:50 手机 <device> 出现 → adb reboot bootloader → fastboot boot /private/tmp/hakios-xnuefi-57.img OK（22:25:5x）。900 s 后（≈22:41）loader 应返回 <device>；已起后台轮询保存 /private/tmp/xnuefi-57-adb-log.txt。等用户待机接听测试（另一台手机打入，响 ~10 s 不接，挂断）。
+
+## 2026-12-20 22:28-22:35 — image 57 boot-args 超长未启动；image 58（474 字）启动；4 次待机来电；GET_CFG 实现找到
+
+- image 57 fastboot 后 loader 报 `the boot arguments are 54 characters past the 607 the kernel takes ... not started` → **607 里还含 loader 自己追加的串（约 131 字），boot-args 真正的预算 = 476**。
+- image 58：去掉 `console_screen=1 console_scale=2`（只是屏幕镜像/字号），`keep_words=ringtone,crng,audio:,cs35l43,spk,calls,voice` → boot-args 474 字；`loader_return_after=900`；内核同 image 56（RX MFC 1ch，未重编）。host `/private/tmp/hakios-xnuefi-58.img`，sha256 前缀 1d29de170d6a9d85ddbb77fd85b3a0e6；config 备份 `OC/config.plist.before-image58`。22:28:45 fastboot boot OK。
+- 22:34 用户完成 4 次待机来电（另一台手机拨本机号码、未接听）。等 ≈22:44 loader 返回 → /private/tmp/xnuefi-58-adb-log.txt（后台 job bash-1697a1b522dc476a）。
+- GET_CFG 源码（audioreach-engine master，VM /tmp/audioreach-engine-master）：`apm_gpr_cmd_parser.c:3227 apm_parse_cmd_payload()` 把 payload 当 `apm_module_param_data_t` 数组（{module_instance_id, param_id, param_size, error_code} + param bytes）。framework（instance 0x1）`apm_parse_fwk_get_cfg_params()` 只接 `APM_PARAM_ID_PATH_DELAY 0x08001119` 与 `APM_PARAM_ID_OFFLOAD_GRAPH_PATH_DELAY 0x08001206`；没有通用 stats/VCPM 读回 → V2a 不建议做。
+- `AUDIO_READBACK_PHASE2.md` 加 §7（GET_CFG）§8（image 57→58）。
+
+## 2026-12-20 22:28-22:46 — image 58 (standby incoming call x4): iOS rings and sets Speaker volume 1.000, but the HAL never gets StartIO
+- image 57 (boot-args 530) did not start: `the boot arguments are 54 characters past the 607 the kernel takes ... not started`.
+  Fixed: dropped console_screen=1, console_scale=2, keep_words=ringtone,crng,audio:,cs35l43,spk,calls,voice → 474 chars.
+  image 58 sha 1d29de170d6a9d85ddbb77fd85b3a0e6..., fastboot 22:28:45; log 1,549,770 B, loader returned 22:44:47.
+- 4 standby incoming calls: 22:33:02, 22:33:10 (two), 22:33:51 (all `CALL 1: INCOMING (2), type 2 VoIP/VoLTE, direction 2, mode 4`).
+  Each: `hakios-calls: callservicesd[165]: call 1: iOS took the incoming call (ringing)` → ~5 s later
+  `hakios: audio: the volume is 1.000: 0.0 dB under the loudest` + `adsp: spk: iOS sets the volume: 0.000 dB under the loudest`
+  → MiniIOSurface audiomxd surfaces 8179/8180 + AudioConverterService found surface ... → `call 1: ENDED by the other side or the network (told iOS, reason 3)` ~13 s later.
+- **No `hakios: audio: playing` in any ring window.** Whole log has only 2 playing lines (9258, 11020), both at 22:30:09 after SpringBoard restarted (10.41 s playback, unrelated to the rings). No `iOS plays`, no amp on; GATE stays `on 0 busy 0 lastwrite 104296281 frames 499712` (nothing written).
+- `playing` is said in audio_plugin.c:1213 inside start_io() when the first client starts the Speaker device → no client never called StartIO on Speaker during ringing.
+- Ringer switch says "ring" (log line 2867); n104_speaker_ringtone.austrip loaded at boot (audiotune, line 2305). No iOS-side ringtone/route lines in this log (keep_words filter). Log has 3 overlapping segments (dup timestamps); ring tail covers 22:33:36-22:44:34.
+- Conclusion: the incoming call reaches iOS, it rings (CallKit), an audio session is set up and Speaker volume is set to 1.000, but the output device is never started → the ringtone never reaches the HAL. Not an amp/PLL/TDM issue.
+- Next: why the ringtone session does not start IO — likely the ringtone route category (cf. data-a-live: crng candidate needed more ports) or AVAudioSession activation failing; needs a keep_words boot keeping AVAudioSession/route/VirtualAudio lines (or VirtualAudio trace config).
+
+## 2026-12-20 22:52-23:12 — image 59 (log buffers only, 6 MB ring, no keep_words): full raw log, 5 standby incoming calls, still no StartIO
+- Changes: `loader_return.c` LOADER_LOG_SIZE 6 MiB / RING = SIZE - HEAD - 256K; loader `logstore.c` out_buf 8 MiB; boot-args keep_words removed → 418 chars; image 59 sha256 109ddd507b95a94d0b7d0eea39f83f6cab9a0b40e680afa3dc33c3a269da139f; booted 22:52:24.
+- Log: /private/tmp/xnuefi-59-adb-log.txt 3,694,575 B / 28,095 lines, **no dropped gap**; starts OpenDuet, ends `== END OF LOG ==`, first os_log 22:52:22.909.
+- 5 incoming calls 22:55:39 / :53 / 56:03 / 56:12 / 56:20; each: reported → `iOS took the incoming call (ringing)` → HAL `the volume is 1.000: 0.0 dB under the loudest`; then nothing: **no `hakios: audio: playing`, no io cycles, 0 cs35l43 lines in ring window 15680–18000**. Only playing in the run = boot sound 22:53:46 (amps on 88 ms, 9.83 s, normal).
+- InCallService: `4 of 4 TURouteController picks watched`, `6 of 6 route list methods …`, `the screen's REAL routes now (2): "hakios.speaker" SPEAKER, "hakios.receiver" RECEIVER` (line 15804). No picked-route log.
+- AVAudioSession 72 lines all from wifid (its own session 0x50002: PickableRoutesDidChange / AvailableOutputsChange / AudioHardwareFormatChange…); callservicesd 1 unrelated os_log line. No setActive/setCategory records. Only 24 processes' os_log reach console (wifid 11472).
+- Found kern_exec.c applog support: `TUNABLE(uint32_t, exec_applog, "applog", 0)`, `TUNABLE_STR(exec_applog_name,128,"applog_name","")`, exec_applog_oslog() (prefix match on exec basename), exec_applog_path() (/dev/null→/dev/console when set), env trio OS_ACTIVITY_DT_MODE=YES / ACTIVITY_LOG_STDERR=1 / CFLOG_FORCE_STDERR=1.
+
+## 2026-12-20 23:15 — image 60: ONLY boot-arg applog_name (log-only); safety check; boot
+- Safety: comma-separated, max 128 bytes, prefix match (strncmp) on executable basename; also implies /dev/null→/dev/console for every process's stdout/stderr (applog=1-level volume; 6 MB ring may drop early part); matched processes get the 3 os_log env vars via exec_add_user_string. No source change.
+- Chosen prefixes (unique among 105 exec basenames): audio→audiomxd, callservi→callservicesd, SpringBo→SpringBoard, InCall→InCallService, mediaplay→mediaplaybackd. boot-args 418→**472** (≤476 usable); backup `config.plist.before-applog60`.
+- image 60 sha256 **bf19fd6ed1c93ce857a1f7b8df2de66379ec04c99ff37d3fb2881fac9e933de7**; image 59 **109ddd507b95a94d0b7d0eea39f83f6cab9a0b40e680afa3dc33c3a269da139f**; copies + SHA256SUMS.txt in artifacts/audio-images-2026-12-20/ (56,57 also).
+- Booted 23:15:44 via fastboot boot; poll60 job bash-7f5e69087b464f5a → /private/tmp/xnuefi-60-adb-log.txt (~23:30:44).
+
+## 2026-12-20 23:31 — image 60 (applog_name=audio,callservi,SpringBo,InCall,mediaplay) 待机来电：**铃声无声的根因 = com.apple.audio.hapticd 不存在 → FigHapticEngine 4099 → 铃声 item 准备失败**
+- image 60 booted 23:15:44；log /private/tmp/xnuefi-60-adb-log.txt 6,267,560 B / 38,544 行。applog_name 生效后日志暴增，行 2981 有 dropped note（只留首 256 KB + 23:18:48 起的尾部）；启动段/第一次来电开头被丢。
+- 两次来电：`hakios-calls` 行 5340 `call 1: ENDED ...`（23:18:55.226，mpss CALL 1 END (9)，用户挂的第一次）；行 11778 `INCOMING (11 digits): reported to iOS` (23:18:58.85, mpss: CALL 1 INCOMING (2), type 2 VoIP/VoLTE, direction 2, mode 4) → 行 11941 `iOS took the incoming call (ringing)` → 行 21355 ENDED（23:19:10.013，UUID 82607E82...)。ring 窗口 = 11778..21355（/tmp/ring60.txt 9578 行）。
+- 铃声的 iOS 层全走到了 HAL：23:19:04.009 `cmsSetIsActive sid:0x4f005 callservicesd [Ringtone/Default] going active`；04.0148 `HALS_Device::Activate: activating device 206: VAD [vdef] AggDev 15`；VirtualAudio 路由 `Set route configuration [Category:'crng'; Mode:'imdf'] ... succeeded`；`DSPChain n104_speaker_ringtone` 建好；04.0548 tone `/Library/Ringtones/Reflection-EncoreInfinitum.m4r`；04.142860 `cmsSetIsPlaying ... starting playing to output VAD: VirtualAudioDevice_Default. Ringer switch state: Device is not silenced`；05.x 音量 -7.908 dB set 上；04.944 IO buffer 1024。**但此后没有任何 StartIOProcID（只有 04.0466 StopIOProcID 204 Speaker 停旧的）、0 条 `hakios: audio: playing`、无 cs35l43/GATE 行 → HAL 从未被要求起流，断点不在 HAL。**
+- **根因链**：从 23:18:49 起 mediaplaybackd/InCallService 每秒连 `com.apple.audio.hapticd`: `failed to do a bootstrap look-up: xpc_error=[3: No such process]`，AVHapticClient 4099 "connection ... invalidated"、`Initial XPC call to server timed out`；**23:19:01.116671 CHHapticEngine createHapticPlayerWithOptions ERROR: Server failure 4099 → 01.117139 `<<< FigHapticEngine >>> signalled err=4099` → 01.117782 `playerfig_prepareWorkingItem2 ... itemfig_rebuildRenderPipelinesAndBoss() failed with err=4099` → 01.117951 `FailedToBecomeReadyForPlayback due to error 4099` → 01.117975 `failed to prepare (4099), advancing to next item`** → 队列空。第二次（04.12 后）同样：`setPlayHapticTracks:YES` → `Cannot find any haptic tracks ... Available tracks (0)` → 04.190572 FigHapticEngineCreate → hapticd 每秒 4099 到 23:19:10 挂断。**有 3 条 4099 的 prepare 失败记录。**
+- 为何要 haptic：23:19:04.048 callservicesd `TLCapabilitiesManager -hasSynchronizedVibrationsCapability: MobileGestalt returned YES for deviceSupportsHaptics ..., and YES for deviceSupportsClosedLoopHaptics` → ToneLibrary 就 `[playerItem setPlayHapticTracks:YES]`。
+- hapticd 是 **audiomxd 的 MachService**：`/System/Library/LaunchDaemons/com.apple.audiomxd.plist` MachServices `'com.apple.audio.hapticd': True`（唯一 hapticd 相关条目；无独立 hapticd 二进制/plist）；`strings audiomxd`: `AppleHapticsSupportUserClient`、`com.apple.audio.hapticd`、`com.apple.hidhapticsfw`。audiomxd 启动段在 dropped 里，其侧日志看不到。
+- 设备树：loader run.c:710 写 `/product/haptics` 节点（identity_haptics: closed-loop=1, supports-3rd-party-haptics=1, power-control-features=2；hakios-identity.h:143-150）。
+- `haptic=5`（bsd/dev/board/haptic.c；/dev/hakios-haptic）**当前 boot-args 没带**（472 字符：... applog_name=...，无 haptic=）；audio_plugin.c haptic_open() 因此是 -2；Actuator HAL 设备存在但 hapticd service 不服务。
+- 外部同证据：Lakr233/vphone-cli `Research/Guest/virtio_sound.md` §7 "Tones stayed silent: the guest claimed a Taptic Engine"（2026-10-03）：同样 4099 / FigHapticEngineCreate；iOS 27。MobileGestalt 的 deviceSupportsHaptics 来自设备树 /product/haptics 节点（iPhone 树有）；**修法 = 删 /product/haptics 节点 + 删 MobileGestalt cache**（/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist）+ 重启；他们 iPhone guest 验证 tone preview 能放。原文："any error from them leaves through the failure exit ... the item fails as a whole, audio included"。
+- 待定（**还没改任何源码**；用户要求先静态分析/拿到证据）：最小验证 = 去掉 /product/haptics 节点（或让 MobileGestalt 回答 NO）+ 清 MobileGestalt cache + 重启，再试待机来电；或让 hapticd 可用。image 60 是日志增强版，之前的 image 59 log /private/tmp/xnuefi-59-adb-log.txt。
+
+## 2026-12-20 23:40–23:58 — image 61 (`no_haptics=1`)：待机来电铃声修好（用户确认有声音）；通话仍无声（BUG-AUDIO-001 未解）
+
+- **做了的改动（loader，已获用户批准）**：`arch/arm64/boot/src/run.c` 加 `no_haptics`（解析 `no_haptics=1`）→ 设备树不再写 `/product/haptics` 节点（identity_haptics 在 hakios-identity.h:143-150）。备份 `~/uefi-work/run.c.before-nohaptics-1220`。`init/init.c` 的 `mg_cache_fresh()` 在 boot 行变化时自动删 `/private/var/.../com.apple.MobileGestalt.plist` 缓存（无需手删）。重编 loader 267264 B → BOOTAA64.EFI。
+- boot-args 468 字符（≤476 可用）：`applog_name=callservi,audio,SpringBo`（原 5 个前缀缩成 3 个）+ ` no_haptics=1`；`loader_return_after=900`。备份 `config.plist.before-nohaptics61`。
+- **image 61** sha256 `7cefaa1c89f60a61f21c12037f44ebbc0c2e084845cb159860c6da8b7819eea1`，host /private/tmp/hakios-xnuefi-61.img；23:40:45 fastboot boot（当时手机在 Android <device>，不在 <device>）。
+- **结果（用户亲测）**：23:45:07 “有声音”；23:50:50 “铃声有声音，但是通话没声音”。→ **BUG-AUDIO-002 根因确认 = hapticd 4099 / FigHapticEngine，去掉 /product/haptics（让 MobileGestalt deviceSupportsHaptics=NO）即修好**。**通话下行无声（BUG-AUDIO-001）依旧**。
+- image 61 日志 /private/tmp/xnuefi-61-adb-log.txt：6,268,322 B / 39,359 行（23:56:41 取回）。`hakios: audio: playing` 0、`took the incoming call (ringing)` 0、`A CALL` 0、`adsp: voice` 1（仅 READY）、`TF-NOSOUND` 0、`hapticd` 1（23:51:15 audiomxd[511] 监听名 com.apple.audio.hapticd）、**`deviceSupportsHaptics` 0（修复生效的直接旁证）**、`FigHapticEngineCreate` 0、`4099` 16（其它 xpc）。**该日志的中段被丢（dropped note 行 3029，23:42:15→23:51:10 丢了），铃声/通话测试窗口没被记录**；`^2026-12-20 23:4[4-9]` 0 行。applog 三个前缀的 os_log 量仍然大，6.27 MB ring 不够。
+- 日志里用户态有重启：SpringBoard 34→200→561（mg_extra signal 15 在 23:42:05/15 杀过）、callservicesd 169→170、audiomxd 80→511（23:51 后）。
+- 未改任何音频驱动/图。下一步 BUG-AUDIO-001：按 AUDIO_NEXT_ACTIONS.md 先做 V2（VCPM/RX 数据面读回，APM_CMD_GET_CFG；读回响应 struct 只有 status，请求格式未找到）。
+
+## 2026-12-22 12:48 — 只读审查：VCPM RX 会话建立 · Modem 服务注册（AUDIO_VCPM_MODEM_AUDIT.md）
+
+- 按用户 12-22 指示（m06670）做只读调查：没改 sm8850_dsp.c、没动 TDM。文档 `AUDIO_VCPM_MODEM_AUDIT.md`。
+- `[FACT]` HakiOS 已发并被接受的 VCPM 参数：0x080011BC VSID、0x08001310 TX_DEV_PP_CHANNEL_INFO、0x08001162/0x080011B2 VOICE_CONFIG/TAG_INFO（sm8850_adsp_voice.h 117/230/272）、0x0800116B CAL_KEYS（voice_session 6535，state 0/0/4）。
+- `[FACT]` **从未发 `VCPM_PARAM_ID_MAILBOX_MEMORY_CONFIG` 0x080011E7**（文档：AP 给 VCPM 配置 modem↔aDSP vocoder 包共享内存，{adsp_lsw,msw,pcie_lsw,msw,mem_size}；Android 旧驱动 dsp/voice_mhi.c 的 vss_ipktexg_cmd_set_mailbox_memory_config_t + DT qcom,voice-mhi-audio/mailbox_mem 就是它）；pandora.dts 无 mailbox_mem / voice-mhi 节点。grep 0x080011e7/0x0800116e/0x080010a5/0x08001256/0x080011c1/0x08001311 都是 0。
+- `[FACT]` TIMING_PARAMS 0x0800116E / TIMING_REFERENCES 0x080010A5 / V2 0x08001256 文档是 modem→VCPM（不是 AP 发）。VCPM_EVENT_ID_GRAPH_OPEN 0x080011AF / CLOSE 0x080011B0 是事件（带 vsid+tag-mapping 数组）；HakiOS 没处理 APM_EVENT_MODULE_TO_CLIENT 0x03001000；archived logs 无。
+- `[FACT]` servreg 通知器（mpss.c:9921 adsp_notifier_receive / 9964 start，service 66 inst 0x4a01）已让 modem 的 LISTENS 得到 answered UP（avs/audio、tms/servreg、root_pd tms）。milos FP6 的"modem 不知道 ADSP"这一层 HakiOS 已有。
+- `[FACT]` 但 QRTR 不把 ADSP(node 5, 11 services) 告知 modem，也不转发 modem→node5 数据：mpss.c:4016 qrtr_control 的 NEW_LOOKUP 只查 our_servers[9]，4107 qrtr_input 只投本地 qrtr_ports[]；adsp.c:2146 control / 2201 "nobody here offers it" 不回答、2215 input；两边不通。归档日志：HELLO FROM NODE 0 + 17-18 services；全部日志 `looks for` 0；无 adsp: qrtr 行；无 nobody-here-listen；无 late answer；log119 有 `node 5, 11 services`。
+- `[INFERENCE]` 当前两个候选：H-M1 缺 MAILBOX_MEMORY_CONFIG；H-M2 QRTR 不推 ADSP service / 不转发（milos FP6：缺这层 "every voice graph starts cleanly but the modem never streams a single mailbox packet"）。都与 RX 图/TDM/功放无关。仍无运行期数据读回。
+- 下一步：找 Audioreach 源码里 APM_CMD_GET_CFG 用法（/tmp/audioreach-engine 2591 文件里有 13 个命中）；等用户同意后只加日志（QRTR 转发/NEW_LOOKUP、0x03001000 event、ADSP 11 个 service id）。
+
+## 2026-12-22 13:33 — AUDIO-DIAG-PHASE-03 完成：日志-only 三镜像（62/63/64）· 无 ADSP service 通告 / 无 NEW_LOOKUP / 无事件 → 更支持 H-M2
+
+- 报告 `AUDIO_DIAG_PHASE3.md`（六问六答 + 下一步建议，**未实施修复**，没有改音频驱动/图/TDM）。备份 `*.before-phase3-1222`（sm8850_dsp.c / adsp.c / mpss.c）、`loader_return.c.before-log24m-1222`。主机 patch 脚本 `/private/tmp/phase3_patch.py`、`phase3_patch2.py`。
+- patch1（image 62）只加日志：mpss.c QRTR 计数 + ANNOUNCE/KNOWN SERVICE/NO ROUTE/DIAG；adsp.c 的 step_qrtr 服务表/摘要/NEW_LOOKUP/NO ROUTE tell；sm8850_dsp.c gpr_input 打 0x03001000 APM_EVENT_MODULE_TO_CLIENT 原始包。image 62 = 12:53:40 boot，log 6,267,715 B 但 6 MiB ring 只够 ~71 s → **丢段**（只剩头 256 KB 12:53:48–12:55:07 与尾 13:08:27–13:09:38），通话窗口无记录。
+- image 63：`loader_return.c` LOADER_LOG_SIZE **6→24 MiB**；boot-args `loader_return_after=300`、去掉 applog_name（472→**431** 字符）；13:12:35 boot，log 3,131,188 B 完整。13:14:50 call（27,671 ms）。**A CALL 1 / up 800 ms；DIAG lookups 0；KNOWN SERVICE 18 全 node 0；ANNOUNCE 7；NO ROUTE 29；EVENT 0x03001000 0；adsp: qrtr 0**。
+- patch2（image 64）：8 处 printf→tell（quiet 下也进 log）——EVENT 行、adsp 服务表/摘要/NEW_LOOKUP/NO ROUTE、`mpss: qrtr: port %u opened (receive %p, server %p)` 与 `port %u closed`；13:21:26 boot，log 3,125,107 B / 25,008 行。用户 13:2x 通话 54 s：13257 A CALL，13678 up 794 ms，18050 no longer，18144 down 56,443 ms。**DIAG line 1235：drops 0, announces 7, lookups 0, other control 95**；KNOWN SERVICE（1217–1234）18 条全 node 0；ANNOUNCE 7 条全是 our service；NO ROUTE 34 条**全是 from node 0 port 189 to node 1 port 16482**；EVENT 0；`adsp: qrtr` 0。
+- **16482 = nas2 client**（nm 解地址：receive 0xfffffff0076dc674=nas2_receive、server 0xfffffff0076dcb1c=nas2_server；line 1242 opened → 3340 closed；189 = NAS 服务）。之前把 16482 当 voice 的猜测**作废**。真正的 voice 端口 16488（voice_receive）全程开着；16490 是 nas_probe 的 voice_receive（call_probe_open 三元漏 nas_probe 分支）。
+- log64 还有 kernel 自己的 log 段（24090–25006，`[ 193.06]`→`[359.92]`），其中 24092/24094 两条 `adsp: gpr: in: opcode 0x2001005 ... token 0xf83/0xf84`（quiet printf 部分可见）；该 ring 只覆盖启动后 193 s 以后。
+- `[UNKNOWN]` step_qrtr 的 tell 行仍一条不见（kernel strings 有 "THE DSP'S SERVICE"；adsp.c steps[] 有 step_qrtr；`adsp: over after step 11` 在 2030 行；`adsp: step N:` 0 行）——矛盾未解。Q1「ADSP 11 服务没通告给 modem」靠代码 + mpss KNOWN SERVICE 全 node0。
+- 结论：更支持 **H-M2**（modem 到不了 ADSP voice 服务：ADSP service 没推给 modem、也不转发；NEW_LOOKUP 0）。H-M1（从未发 VCPM MAILBOX_MEMORY_CONFIG 0x080011E7）未排除、无新增运行期证据。EVENT 缺失也不能证明 VCPM 没 open（events 只有 client 注册后才发；代码无 APM_CMD_REGISTER_MODULE_EVENTS 0x0100100E）。
+- 镜像 sha：62 f86b9b6716004e4ba88fadd10e4c89cab9ee8591887ee8d2ba3bc0fb883c94e8；63 04a80272c88548cb0767554a122772f1ecd03083806c5e3472f26a1dc77bd4f9；64 9ccbe8b2602cd05acef8b3b5af9b3ea0c0e229eba529e5cc4668e31ae53fafab。日志 /private/tmp/xnuefi-{62,63,64}-adb-log.txt。
+- 下一步建议（未做）：mpss QRTR 把 node 5 的 11 个 service 以 NEW_SERVER 推给 modem + 转发 to_node==5 的包到 adsp——只改这一件，再测通话。用户 13:33 还在等报告。
+
+## 2026-12-22 13:45 — AUDIO-DIAG-PHASE-04：H-M2 最小化验证设计（只读审查，未改源码）
+
+- 交付 `AUDIO_HM2_IMPLEMENTATION_PLAN.md`（8 节：文件/函数、当前代码路径、拟改位置、NEW_SERVER 协议依据、转发实现依据、副作用、回滚、测试与成功判据）。**本轮没有改任何源码**，等用户审核。
+- 审查结论：
+  - `mpss.c` QRTR: `qrtr_control` 4020（HELLO→4044 announce_all；NEW_LOOKUP 4090-4096 只查 our_servers[9]，4097 空 NEW_SERVER 收尾）；`qrtr_out_packet` 3957 **from_node 写死 QRTR_US(1)**；`qrtr_announce` 4954 只发 our_servers；`qrtr_input` 4118 **从不看 to_node**（control 分支只判 to_port 4163）→ to_node=5 的包会被当本地 control 或被 4170-4190 的 NO ROUTE 丢。`qrtr_peer`(3938 注释 "0: it has not said") 因 modem node=0 永远 0，**不能当 modem 节点**（HELLO 的 from_node 要单独记 `qrtr_modem_node`+known）。
+  - `adsp.c`: 自己一份 `qrtr_servers[64]`（~2113，来自 DSP 的 NEW_SERVER 2169-2187）；`qrtr_out_packet` 2121 同样 from_node=QRTR_US；`qrtr_input` 2216 无端口表，data 直接 2251 NO ROUTE tell；无任何回 modem 的路。`whole_thread` 3079：3093 “THE AUDIO DSP IS UP … node 5, 11 services”；`quiet=true` 3143。`step_qrtr` 2923 的 tell 行 log64 里仍然 0 条（矛盾未解）。
+  - 时序 log64：696 HELLO FROM NODE 0（全 log 只此 1 次 HELLO），697–703 七条 ANNOUNCE；2031 才 ADSP up → 光 HELLO 时 adsp 表还空，**必须在 3093 后再通告一次 + NEW_SERVER/DEL/BYE 时 changed()**。
+  - 锁：mpss `qrtr_input` 在 `qrtr_calling` 锁内（4375），`glink_send` 可睡 5 s；adsp 的 qrtr_input 调用于 glink_lock 解锁后（2781）；无互相持锁 → 转发放 mpss 锁内有 sleep 的已知取舍。
+  - Linux 依据（VM /tmp）：uapi `struct qrtr_ctrl_pkt{ cmd; union{ {service,instance,node,port} server; {node,port} client; } }`；ns.c `service_announce_new()` 用 NEW_SERVER，`lookup_notify()` 同种消息（空包收尾）；af_qrtr.c `qrtr_node_lookup(nid)` radix tree、bc 仅 control。**instance 原样抄 adsp 表（version|instance<<8），node/port 原样抄**；service/instance 值**运行期取，不猜**（归档 logs 无 `adsp: qrtr: a service`）。
+  - 拟改：新头 `qrtr_bridge.h`（7 参数转发接口 + `hakios_adsp_qrtr_services()`/`hakios_adsp_qrtr_node()`/`hakios_mpss_qrtr_modem_node()`/`hakios_mpss_qrtr_adsp_changed()`）；两个 `qrtr_out_packet_from(type, from_node, …)`（现 `qrtr_out_packet` 成 wrapper，调用点不改）；mpss `qrtr_input` 在 4155 RESUME_TX 判断/4157 confirm 应答**之前**拦 `to_node==adsp_node(5)`→ 转发→return；adsp `qrtr_input` 把 `from_node==5 && to_node==0` 的包回送 modem；NEW_LOOKUP 应答加 ADSP 表匹配（在 4097 空收尾前）；`adsp_announced[64]` 去重，DEL_SERVER 撤；日志限流 64 条。
+- 测试（审核后）：image 65，boot-args 不动（431 字符）；先开机看 11 条 `ADSP ANNOUNCE … SENT`；再真机来电看 NEW_LOOKUP / FORWARD TO ADSP / FROM THE DSP for the modem 是否 ≥1，`A CALL … audio is up` 仍在；失败分流写进文档 8.3。回滚：备份 `*.before-hm2-1222` + 直接回 image 64（sha 9ccbe8b2…）。
+- 未确认事项（不假设）：11 个 service id/instance；modem 是否消费 node5 的 NEW_SERVER；它是否先 lookup 还是直接发；是否同时缺 MAILBOX_MEMORY_CONFIG/EVENT（本轮不动）；step_qrtr tell 缺失之谜。
+
+## 2026-12-22 13:50 — AUDIO_HM2_IMPLEMENTATION_PLAN.md Rev 2（仅文档，未改源码）
+按 13:42 审核五项重写设计文档：§3.1 双向 (from_node,from_port,to_node,to_port) 四元组 + 判定条件（mpss 判 to_node==5，adsp 判 from_node==qrtr_peer && to_node==modem_node；modem node 0 不能用 qrtr_peer 哨兵）；§3.2 qrtr_out_packet_from 全 8 字段（from_node、confirm 可带）；§3.3 删掉锁内发送 → 线程内延迟槽 + unlock 后 drain + qrtr_adsp_announce_lock（锁序 qrtr_calling→qrtr_lock/glink_lock；announce_lock→qrtr_servers_lock/glink_lock）；§3.4 四元组差集（不写永久 announced）；§3.5 log64 时序（696 HELLO → 2031 DSP UP 11 services）与 step_qrtr tell 缺失矛盾未解、新日志放在 mpss qrtr 行。
+状态：**未改源码、未编译、未刷机、未改 boot-args**。等审核。
+
+## 2026-12-22 14:05 — AUDIO_HM2_IMPLEMENTATION_PLAN.md Rev 3（仅文档；NEW_LOOKUP 应答路径）
+按 13:55 审核（7 条）重写 **§3.6 NEW_LOOKUP 应答路径**（3.6.1 现状+匹配规则+Linux ns.c 依据；3.6.2 push/pull 对比表；3.6.3 `qrtr_lookup_answer` 延迟清单 + drain 逐条 NEW_SERVER + 空收尾；3.6.4 modem known 之前只置 pending 不向默认 0 发、NEW_LOOKUP 应答用 header->from_node；3.6.5 pending/retry_at/retry_ms 退避重试触发条件；3.6.6 调用链）。同步 §0（四件事）、§2.3（NEW_LOOKUP 现状逐字）、§4.3（10 处改动，含 NEW_LOOKUP 分支改写）、§5（pull 流向图）、§6（新增状态/锁序 announce_lock→qrtr_lock）、§7（NEW_LOOKUP 风险）、§9（判据 + NEW_LOOKUP 判读专项 + 失败分流）。文档 976 行。
+状态：**仅改文档；未改源码、未编译、未刷机、未改 boot-args、未发 MAILBOX_MEMORY_CONFIG、未动 VCPM/TDM/RX Graph/功放**。等审核。
+
+## 2026-12-22 14:25 — AUDIO_HM2_IMPLEMENTATION_PLAN.md Rev 3.1（仅文档；pull 独立重试 / link_stop 清理 / 清单 overflow）
+按 14:03 审核 3 条修订（只改文档）：
+- §3.6.3 重写：`qrtr_lookup_answer` 扩成**独立待重试状态**（overflow / end / to_node / total,ours,dsp / n / srv[] / attempt / failed / retry_ms / retry_at）；
+  新增 `qrtr_lookup_append()`（唯一写 srv[]，满 → overflow=true）；fill 末尾核对 `n==total`（否则 `ANSWER DROPPED (list overflow)`，一条都不发、不重试）；
+  drain：attempt==0 或 now>=retry_at 才跑 → 逐条发；成功 `memmove` 删一条，失败 break 保留（含后面没试的）；`n==0` 才发空收尾（失败 `end` 单独留着）。
+  失败 attempt++、retry_at=now+retry_ms、retry_ms 翻倍封顶 5000；全成功 there=false；新 NEW_LOOKUP memset 覆盖。**删掉** Rev 3 的“应答失败 → pending → push 差集重试”。
+- **§3.6.7 新增**：link_stop(4389) 在 `dsp_lock` 内（hakios_mpss_stop 11392 → dsp_shutdown 11401 → 1711）；等 link_runs ≤6 s；
+  `link_runs=false`(4383，紧接 thread_terminate) 才可无锁清 link 私有状态；announce 状态在**放掉 qrtr_lock 之后**取 `qrtr_adsp_announce_lock` 清；
+  6 s 超时不清 lookup 只打一行；锁序 `dsp_lock → qrtr_adsp_announce_lock`（announcer 不取 dsp_lock，无环）；qrtr_lock 段与 announce_lock 段分开不嵌套。
+- §4.3 1/3/5/6/9/11；§3.6.2 表 3 行；§3.6.5-4 改；§6 表+锁序+link_stop 段；§7 加 3 行；§9 加 2 条判据 + 2 条专项 + 3 行分流；标题/日期/Rev 3.1 修订列表/位置索引。
+- 核对：1183 行 / 98566 B；``` 36（18 对）；无残留旧设计（只剩“删除”说明）。
+**未改源码、未编译、未刷机、未改 boot-args。** 等审核。
+
+## 2026-12-22 14:16 — AUDIO_HM2_IMPLEMENTATION_PLAN.md Rev 3.2（仅文档；NEW_LOOKUP 队列 / stopping 门闩 / 重试调度核实）
+
+按 14:11 审核 5 条修订。**只改 `~/Documents/AUDIO_HM2_IMPLEMENTATION_PLAN.md` 和本 STATUS；未改 mpss.c / adsp.c / 任何源码，未编译、未刷机、未改 boot-args / VCPM / TDM / RX Graph / 功放。**
+1. **§3.6.3（审核 1）**：`qrtr_lookup_answer` 单槽 → 有界队列 `qrtr_lookup_answers[QRTR_LOOKUP_QUEUE_MAX=8]`（`QRTR_LOOKUP_ANSWER_MAX 80`；`QRTR_LOOKUP_ATTEMPT_MAX 32`）。
+   每槽独立 `there/overflow/end/to_node/filter_service/filter_instance/total/ours/dsp/n/srv[]/attempt/failed/retry_ms/retry_at` + 计数 `qrtr_lookup_queued/queue_drops/givenup`；
+   新请求只用空槽（不覆盖未完成旧应答）；队满 → 拒新（旧槽不动）、`REQUEST DROPPED (queue full)` 限流 tell；恢复 = 槽完成 / 试满 32 轮 `LOOKUP ANSWER GIVEN UP` 放槽；
+   部分成功只重发未成功条目；空收尾仅 `n==0` 后发、失败单独留 `end`；pull 重试只在槽内（不碰 push pending/announced）。
+2. **§3.6.7（审核 2）**：新 `static bool qrtr_adsp_stopping`（受 `qrtr_adsp_announce_lock`）。`link_stop` 一进门（`dsp_lock` 内）置位并同一临界区清 announce 状态；
+   `changed()/qrtr_adsp_announce()/qrtr_adsp_drain()/forward_to_modem()` 都先看门闩；`step_link`（`link_wanted = link_runs = true` 之前）唯一解除 + 重 init；
+   kernel_thread_start 失败再置回 true。锁序 `dsp_lock → qrtr_adsp_announce_lock`（不变，无反向）；ADSP link_stop 2 s 超时后还活的线程被门闩挡住。
+3. **§5（审核 3）**：删掉残留“有失败 → pending + retry_at（之后走 push 重试）”；流程图/说明改成槽内独立重试，与 §3.6.3/3.6.5/3.6.7/§4.3/§6/§7/§9 同步。
+4. **§3.6.8 新节（审核 4 核实）**：mpss link 线程 `while (link_wanted)` 每轮都 `qrtr_fresh()` + drain；等待是 `sleep_us(1000)` 或
+   `assert_wait_timeout(&link_kick, …, link_idle_us=5000 µs, …)`（`link_kick` 唤醒、`link_idle_us` 默认 5000 静态、当前 boot-args 没设）→ 无新包时 drain 仍每 ≤5 ms 跑，
+   `retry_at` 到点最多再等 ~5 ms + 当轮耗时；**不需新增唤醒/定时器**（可选 `MIN(link_idle_us, next_retry)` 方案本轮不实施）。
+5. **§9 同步**：加 Rev 3.2 判据（队列不覆盖 / 队满+放弃 / 门闩生效 / 5 ms 调度核实）、专项 5 条、分流 4 行、无法确认 3 条（队列深度 8 与 attempt 32 为设计选择）。
+- 改动文件：`<workspace>/AUDIO_HM2_IMPLEMENTATION_PLAN.md` → Rev 3.2（标题/日期；Rev 3.2 修订列表/位置索引；§3.6.2 表 3 行改/新增；§3.6.3 整节；§3.6.5-4；§3.6.6；§3.6.7；§3.6.8 新；§4.3-1,3,5,6,9,11；§5；§6；§7；§9）；1290 行 / 80942 B；``` 19 对。
+- 仅设计审查；**尚未修改源码、尚未编译、尚未实机验证**。等审核。
+
+## 2026-12-23 13:25 — 交接提示词 HANDOFF_PROMPT_2026-12-23.md
+
+用户要一份给其他 AI 的交接提示词（省上下文）。已写 `HANDOFF_PROMPT_2026-12-23.md`：现状（铃声已修 / 通话下行仍无声）、先读 `~/Documents/AUDIO_HM2_IMPLEMENTATION_PLAN.md` Rev 3.2、下一步 = 按计划实施 H-M2（mpss.c + adsp.c + 新 qrtr_bridge.h）、环境命令（VM / adb 序列号 / fastboot boot / loader_return_after=300 / 当前 431 字符 boot-args / image 64 sha）、已排除清单、红线和用户习惯。
+状态：**未改源码、未编译、未刷机**；VM Running，adb devices 空（手机没接）。
+
+## 2026-12-23 — H-M2 Rev 3.2，image 65
+
+- 备份：VM 内 mpss.c.before-hm2-1222、adsp.c.before-hm2-1222，逐字节核对一致。
+- 实施：只修改 mpss.c、adsp.c 并新增 qrtr_bridge.h。加入 ADSP 服务公告、双向转发、8 槽 NEW_LOOKUP 应答及独立重试、停止门闩。应答保留原清单，用剩余条数定位下一条，重试不重复发送已成功条目。
+- 验证：内核编译成功，四类新日志标记均存在。镜像 100663296 B，VM 与 host SHA-256 一致：c96f79bec66071dfb38cee3a5e8c04e5e1558b3fdfd04e3697a9f81f5799c468。
+- 启动：fastboot -s <device> boot 成功，无 flash。下一步等待另一台手机打入、确认下行听感并在 loader 返回后抓取日志。
+- 实机结果：用户确认扬声器听不到对方。loader 自动返回后已取日志 /private/tmp/xnuefi-65-adb-log.txt（3502402 B）。modem 节点 0 HELLO 应答成功，ADSP 节点 5 报 11 个服务，通话音频图约 783 ms 就绪，随后切到扬声器，无 TF-NOSOUND。
+- H-M2 验收未通过：ADSP ANNOUNCE 成功与失败均为 0 条，NEW_LOOKUP、LOOKUP ANSWER、双向转发标记均为 0 条。镜像内有标记，但日志无法证明公告实际发出。下一步限于 QRTR，核对 changed/drain 入口处的 stopping、modem_known、服务快照数；在公告路径已证实前不切换到 VCPM 实验。
+
+## H-M2 公告定位 — image 66
+
+- 65 号日志保留了 modem HELLO、ADSP 11 服务和链路退出，无法从中判断 changed/drain 是否执行。VM 中逐字节核对 mpss.c.before-hm2-diag-66 后，仅在 mpss.c 增加限流状态日志，记录 changed、drain 和 HELLO 后 drain 的 stopping、modem_known、modem_node、snapshot、pending。VCPM 未动。
+- 编译及打包通过，HM2-66 标记存在，VM 与 host SHA-256 一致：be65db86d0b3e8df8aa4fc7c0a06254e1faf592863992909e04b168017757c06。
+- 首次 fastboot boot 传输在 USB 写入时失败（e00002ed），设备随后从 USB 消失。等待重新进入 fastboot 后重试，无 flash。
+- 重试成功：66 号镜像通过 fastboot boot 启动，loader 自动返回后抓取 /private/tmp/xnuefi-66-adb-log.txt（2927082 B）。loader 的内核大小 0x13e1500 与 66 号构建匹配。
+- HM2-66：首次 drain 为 stopping=0、modem_known=0、snapshot=0、pending=0。HELLO 后 drain 为 stopping=0、modem_known=1、modem_node=0、snapshot=0、pending=0。ADSP 随后在约 5.386 秒报告 node 5、11 个服务。
+- 无 changed、ADSP ANNOUNCE、NEW_LOOKUP 或双向转发标记。ADSP 目标文件确实含有对 changed 的调用重定位，最终内核也含符号。当前证据确认 drain 与 HELLO 状态更新正常，只能确认早期快照为空，不能证明 ADSP 服务就绪时 changed 入口有执行。下一步在 ADSP 调用点前后或关机汇总记录 changed 的实际调用次数，并在 modem 侧对 ADSP 就绪后的快照做一次采样。VCPM 未改。
+
+## Image 67 — 公告补查与主界面卡顿
+
+- 备份并比对 mpss.c.before-hm2-diag-67。仅改 mpss.c：已知 modem 且无已公告服务时每秒补查快照，并记录 changed 入口计数和关停汇总。编译通过，VM/host 镜像 SHA-256 一致：a2f3888da0160c93a38c83a8ef7dbe7dd7a1cc70added142ab83bfc54f0a2920。
+- fastboot boot 成功并抓取 /private/tmp/xnuefi-67-adb-log.txt。ADSP 在约 5.35 秒自报 11 服务。无补查命中或公告日志；关停汇总 changed_calls=0、snapshot=0、announced=0、sent=0。关停快照可能已清空，不能当作就绪时快照。未完成真实通话测试。
+- 用户报告进入主界面后严重卡顿，先暂停通话下行。67 号有触摸首帧和解锁后的 GPU 提交，日志无明确 GPU fault、kernel panic 或 watchdog 重启；loader 正常返回。先用校验通过的 64 号镜像对照同一组主界面动作，不改源码、boot-args 或 VCPM。
+
+## Images 64/68/69 — 主界面卡顿与 Pandora 背屏
+
+- 64 号镜像按原 SHA-256 核对，fastboot boot 成功；对照日志 /private/tmp/xnuefi-64-ui-retest-log.txt，见触摸首报和解锁事件。主观卡顿待用户对比。
+- 68：从 ios-hyper 上游 68d7f49（UniXNU，BSD-2-Clause-Patent）仅移植 UI 调度和 work interval 部分。修正上游嵌套补丁遗漏的 work_interval.c 文件头，git apply --check 通过。四个内核文件已各自备份 *.before-ui-68，构建并链接验证通过；SHA-256 3edb64527b5f6a1e70e1a740e951d606bedcffeb2eb1e9177f9696be53ca20f2。未加入缓存或 pmap 改动。
+- 69：按用户要求同轮加入背屏。官方 ios-hyper pandora 分支 f0ae09d 仍留空 rear-display；历史直接启用 Popsicle 路径有背屏花屏和正面触摸失效记录。备份 rear.c.before-pandora-probe-69；在 68 基础中仅给 Pandora 增加 DSI1/VIG2 只读探针，核验源地址、尺寸、stride 和格式。此轮不发 DCS、不写显存、不创建背屏设备。编译并核对 SHA-256 15d84c2d14fe9f70f95e6bf3fe0ff19fd49744c46c118b0a1ff837311520a543。VCPM 和 boot-args 未改。
+- 69 实机：fastboot boot 成功，用户报告桌面仍卡，loader 正常返回。日志 /private/tmp/xnuefi-69-adb-log.txt。多段约 5 秒的窗口只有 10–16 FPS，GPU 等待平均约 40–54 ms/帧，驱动内亦有约 16–18 ms/帧。各镜像交互时序不同，不能用窗口统计直接比较补丁前后。下一轮优先核对 GPU 等待与频率、提交队列的关系。
+- 背屏探针：DSI1 CTRL=0x135，VIG2 此次采样源地址为 0，尺寸/stride 字段也不匹配 Pandora 572×904。未发 DCS 或写显存，未点亮。先核对当前 loader 的 DPU 管线交接，再做输出；不沿用 Popsicle 地址。
+- 按用户要求收尾停在 69 号 loader，未启动下一轮，未刷写分区。

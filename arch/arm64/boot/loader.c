@@ -40,9 +40,91 @@
 #include "src/ufs_block.c"        /* ufs=2: the kernel reads the phone's storage through the loader: the page's place, the controller, the firmware's tables */
 #include "src/own_partition.c"    /* the one partition a write may reach: is this it? */
 #include "src/partition_named.c"  /* a partition of the phone's storage, by its name */
+
+/*
+ * (pandora) No logdump partition: a phone with a darwin partition of its own keeps its last log at
+ * that partition's write_first, past Darwin and the cryptexes, still inside darwin. Read from
+ * Android at darwin block write_first (2042368 on pandora).
+ */
+static efi_block_io *
+fallback_log_partition(uint64_t *lba)
+{
+	efi_block_io *bio = partition_named("darwin");
+
+	if (bio == NULL) {
+		static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
+		static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
+		efi_handle *handles;
+		uint64_t count;
+
+		if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &part_guid, NULL, &count, &handles))) {
+			for (uint64_t i = 0; i < count; i++) {
+				efi_partition_info *info;
+				efi_block_io *b;
+
+				if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2 ||
+				    EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&b))) {
+					continue;
+				}
+				if (memcmp(&info->unique_guid, &PLAT->own.unique, sizeof(efi_guid)) == 0 &&
+				    memcmp(&info->type_guid, &PLAT->own.type, sizeof(efi_guid)) == 0) {
+					bio = b;
+					break;
+				}
+			}
+			BS->free_pool(handles);
+		}
+	}
+
+	if (bio == NULL || PLAT->own.write_first == 0) {
+		*lba = 0;
+		return NULL;
+	}
+	*lba = PLAT->own.write_first;
+	return bio;
+}
 #include "src/dsu_extents.c"      /* where the DSU image lies in userdata: Android's lp_metadata, read */
 #include "src/dsu_place.c"        /* the DSU image found on the phone, and read through its extents */
 #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
+
+/*
+ * (pandora) The log of a phone with no logdump partition: into darwin, at the board's write_first, through
+ * the loader's own block service (which knows the partition OpenDuet's EFI handles may not show and the
+ * write path the kernel itself uses). Only when the loader accepted the write partition (ufs_write=1), it
+ * is the board's darwin partition, and UEFI's transfer list is the one in the controller.
+ */
+static int
+log_store_to_darwin(const char *text, uint64_t len)
+{
+	efi_block_io *bio;
+	uint64_t bs, lba, n;
+
+	if (block_write_part < 0 || PLAT->own.write_first == 0 || !hc_list_is_uefis() || len == 0) {
+		return 0;
+	}
+	bio = block_bios[block_write_part];
+	if (bio == NULL || bio->media == NULL) {
+		return 0;
+	}
+	bs = bio->media->block_size;
+	lba = PLAT->own.write_first;
+	if (block_part_kept[block_write_part].flags & BLOCK_PART_RAW_GPT) {
+		lba += block_part_kept[block_write_part].start_lba;
+	}
+	n = (len + 1 + bs - 1) / bs * bs;
+	if (bs != 4096 || lba > bio->media->last_block + 1 || n > sizeof(out_buf) ||
+	    n > (bio->media->last_block + 1 - lba) * bs) {
+		return 0;
+	}
+	if (EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, lba, n, (void *)text)) ||
+	    (bio->flush_blocks != NULL && EFI_ERROR(bio->flush_blocks(bio)))) {
+		return 0;
+	}
+	/* log_store LBA translate: the RAW_GPT partition is the unit's Block I/O, so the LBA is unit-relative here */
+	print("log: %llu bytes written into darwin at block %llu (the loader's own block service)\n",
+	    (unsigned long long)len, (unsigned long long)lba);
+	return 1;
+}
 #include "src/charger_start.c"    /* the firmware's charger protocols found, the first reading (charger.c reads) */
 #include "src/othercore_start.c"  /* the kernel on another core: started through the firmware's power interface, watched */
 #include "src/watchdog.c"         /* the hypervisor's watchdog */

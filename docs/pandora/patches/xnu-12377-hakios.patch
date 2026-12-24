@@ -406,6 +406,261 @@ index 04a0ff3..52b7e16 100644
  	if (preempt_on) {
  		lck_mtx_lock(preempt_lock);
  	}
+diff --git a/bsd/dev/board/adsp.c b/bsd/dev/board/adsp.c
+index 36db8c6..d69af25 100644
+--- a/bsd/dev/board/adsp.c
++++ b/bsd/dev/board/adsp.c
+@@ -2108,8 +2108,11 @@ glink_send(struct glink_channel *channel, const void *data, uint32_t length)
+ 
+ /* ---- QRTR: hello, and the services the DSP tells of (board/wifi.c, without ports of our own yet) ---- */
+ 
++#include "qrtr_bridge.h"
+ #include "qrtr_frame.h"             /* the header in either version, its constants, and where the datagram is */
+ 
++#define HAKIOS_QRTR_MAX 8192
++static LCK_MTX_DECLARE(qrtr_servers_lock, &adsp_lock_group);
+ static struct {
+ 	uint32_t service, instance, node, port;
+ 	bool there;
+@@ -2117,8 +2120,15 @@ static struct {
+ static uint32_t qrtr_peer, qrtr_in, qrtr_out, qrtr_hellos, qrtr_lookups;
+ static uint32_t qrtr_hello_answered;    /* the opening of "IPCRTR" (its count) whose hello has been answered; 0: none */
+ 
++static struct {
++	struct qrtr_header header;
++	uint8_t data[HAKIOS_QRTR_MAX];
++	bool there;
++} qrtr_to_modem;
++
+ static int
+-qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
++qrtr_out_packet_from(uint32_t type, uint32_t from_node, uint32_t from_port, uint32_t confirm,
++    uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
+ {
+ 	uint32_t padded = (length + 3) & ~3u;
+ 	struct qrtr_header *packet;
+@@ -2130,7 +2140,8 @@ qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to
+ 	}
+ 	packet->version = 1;
+ 	packet->type = type;
+-	packet->from_node = QRTR_US;
++	packet->from_node = from_node;
++	packet->confirm = confirm;
+ 	packet->from_port = from_port;
+ 	packet->size = length;
+ 	packet->to_node = to_node;
+@@ -2142,6 +2153,68 @@ qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to
+ 	return error;
+ }
+ 
++static int
++qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
++{
++	return qrtr_out_packet_from(type, QRTR_US, from_port, 0, to_node, to_port, data, length);
++}
++
++int
++hakios_adsp_qrtr_forward(uint32_t type, uint32_t from_node, uint32_t from_port, uint32_t confirm,
++    uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
++{
++	if (length == 0 || length > HAKIOS_QRTR_MAX) {
++		return EMSGSIZE;
++	}
++	return qrtr_out_packet_from(type, from_node, from_port, confirm, to_node, to_port, data, length);
++}
++
++static void
++qrtr_modem_forward_pending(void)
++{
++	const struct qrtr_header *header = &qrtr_to_modem.header;
++	int error;
++
++	if (!qrtr_to_modem.there) {
++		return;
++	}
++	qrtr_to_modem.there = false;
++	error = hakios_mpss_qrtr_forward_to_modem(header->type, header->from_node, header->from_port, header->confirm,
++	    header->to_node, header->to_port, qrtr_to_modem.data, header->size);
++	static unsigned forwards;
++	if (++forwards <= 128) {
++		tell("adsp: qrtr: FROM THE DSP for the modem type %u from %u:%u to %u:%u: %s (%d)\n",
++		    header->type, header->from_node, header->from_port, header->to_node, header->to_port,
++		    error == 0 ? "SENT" : "NOT SENT", error);
++	}
++}
++
++uint32_t
++hakios_adsp_qrtr_node(void)
++{
++	return os_atomic_load(&qrtr_peer, relaxed);
++}
++
++unsigned
++hakios_adsp_qrtr_services(struct hakios_qrtr_service *out, unsigned max)
++{
++	unsigned count = 0;
++
++	lck_mtx_lock(&qrtr_servers_lock);
++	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
++		if (!qrtr_servers[i].there) {
++			continue;
++		}
++		if (out != NULL && count < max) {
++			out[count] = (struct hakios_qrtr_service){ qrtr_servers[i].service, qrtr_servers[i].instance,
++				qrtr_servers[i].node, qrtr_servers[i].port };
++		}
++		count++;
++	}
++	lck_mtx_unlock(&qrtr_servers_lock);
++	return out == NULL || count < max ? count : max;
++}
++
+ static void
+ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *control)
+ {
+@@ -2168,6 +2241,7 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
+ 		printf("adsp: qrtr: HELLO FROM NODE %u; ours to it: %s\n", header->from_node, error == 0 ? "SENT" : "NOT SENT");
+ 		break;
+ 	case QRTR_NEW_SERVER:
++		lck_mtx_lock(&qrtr_servers_lock);
+ 		for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+ 			if (qrtr_servers[i].there && qrtr_servers[i].node == control->words[2] && qrtr_servers[i].port == control->words[3]) {
+ 				found = (int)i;
+@@ -2184,27 +2258,36 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
+ 			qrtr_servers[found].node = control->words[2];
+ 			qrtr_servers[found].port = control->words[3];
+ 		}
++		lck_mtx_unlock(&qrtr_servers_lock);
++		hakios_mpss_qrtr_adsp_changed();
+ 		printf("adsp: qrtr: a service: %u (%#x), version %u, instance %u, at node %u port %u\n", control->words[0],
+ 		    control->words[0], control->words[1] & 0xff, control->words[1] >> 8, control->words[2], control->words[3]);
+ 		break;
+ 	case QRTR_DEL_SERVER:
+ 		printf("adsp: qrtr: service %u at node %u port %u has gone\n", control->words[0], control->words[2], control->words[3]);
++		lck_mtx_lock(&qrtr_servers_lock);
+ 		for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+ 			if (qrtr_servers[i].there && qrtr_servers[i].node == control->words[2] && qrtr_servers[i].port == control->words[3]) {
+ 				qrtr_servers[i].there = false;
+ 			}
+ 		}
++		lck_mtx_unlock(&qrtr_servers_lock);
++		hakios_mpss_qrtr_adsp_changed();
+ 		break;
+ 	case QRTR_NEW_LOOKUP:
+ 		/* the DSP looks for a service of ours (a protection domain's locator, say): there are none yet */
+-		if (qrtr_lookups++ < 16) {
+-			printf("adsp: qrtr: the DSP looks for service %u (%#x), instance %u: nobody here offers it\n", control->words[0],
+-			    control->words[0], control->words[1]);
++		qrtr_lookups++;
++		if (qrtr_lookups <= 64) {
++			tell("adsp: qrtr: NEW_LOOKUP from node %u port %u to node %u port %u: the DSP looks for service %u (%#x), instance %u: nobody here offers it\n", header->from_node, header->from_port, header->to_node, header->to_port,
++			    control->words[0], control->words[0], control->words[1]);
+ 		}
+ 		break;
+ 	case QRTR_BYE:
+ 		printf("adsp: qrtr: BYE from node %u\n", header->from_node);
++		lck_mtx_lock(&qrtr_servers_lock);
+ 		bzero(qrtr_servers, sizeof(qrtr_servers));
++		lck_mtx_unlock(&qrtr_servers_lock);
++		hakios_mpss_qrtr_adsp_changed();
+ 		break;
+ 	default:
+ 		break;
+@@ -2229,7 +2312,17 @@ qrtr_input(const uint8_t *data, uint32_t length)
+ 	}
+ 	qrtr_in++;
+ 	if (qrtr_peer == 0) {
+-		qrtr_peer = header.from_node;
++		os_atomic_store(&qrtr_peer, header.from_node, relaxed);
++	}
++	uint32_t modem, dsp = hakios_adsp_qrtr_node();
++	if (dsp != 0 && header.from_node == dsp &&
++	    hakios_mpss_qrtr_modem_node(&modem) && header.to_node == modem) {
++		if (header.size <= sizeof(qrtr_to_modem.data)) {
++			qrtr_to_modem.header = header;
++			memcpy(qrtr_to_modem.data, data + at, header.size);
++			qrtr_to_modem.there = true;
++		}
++		return;
+ 	}
+ 	if (header.type == QRTR_RESUME_TX) {
+ 		return;
+@@ -2247,8 +2340,8 @@ qrtr_input(const uint8_t *data, uint32_t length)
+ 		qrtr_control(&header, &control);
+ 		return;
+ 	}
+-	printf("adsp: qrtr: a datagram of %u bytes from node %u port %u to our port %u: nobody here listens there\n", header.size,
+-	    header.from_node, header.from_port, header.to_port);
++	tell("adsp: qrtr: NO ROUTE: a datagram of %u bytes from node %u port %u to node %u port %u: nobody here listens there\n", header.size,
++	    header.from_node, header.from_port, header.to_node, header.to_port);
+ }
+ 
+ /* ---- APR: the audio services' protocol, on the channel apr_audio_svc ------------------------------------- */
+@@ -2778,6 +2871,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+ 			}
+ 			if (from == CHANNEL_QRTR) {
+ 				qrtr_input(packet->data, packet->length);
++				qrtr_modem_forward_pending();
+ 			} else if (from == CHANNEL_PMIC) {
+ 				battmgr_input(packet->data, packet->length);
+ 			} else {
+@@ -2817,8 +2911,11 @@ link_stop(void)
+ 		channel->last = NULL;
+ 	}
+ 	lck_mtx_unlock(&glink_lock);
++	lck_mtx_lock(&qrtr_servers_lock);
+ 	bzero(qrtr_servers, sizeof(qrtr_servers));
+-	qrtr_peer = 0;
++	lck_mtx_unlock(&qrtr_servers_lock);
++	os_atomic_store(&qrtr_peer, 0, relaxed);
++	hakios_mpss_qrtr_adsp_changed();
+ }
+ 
+ /* ---- step 8: GLINK's queues, looked at -------------------------------------------------------------- */
+@@ -2932,10 +3029,14 @@ step_qrtr(void)
+ 	for (unsigned ms = 0; ms < listen_seconds * 1000; ms++) {
+ 		sleep_ms(1);
+ 	}
+-	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+-		services += qrtr_servers[i].there;
++	struct hakios_qrtr_service snap[64];
++
++	services = hakios_adsp_qrtr_services(snap, 64);
++	for (unsigned i = 0; i < services; i++) {
++		tell("adsp: qrtr: THE DSP'S SERVICE %u (%#x), instance %u, at node %u port %u\n",
++		    snap[i].service, snap[i].service, snap[i].instance, snap[i].node, snap[i].port);
+ 	}
+-	printf("adsp: %u: after %u s: %s; the DSP is node %u and has told of %u services; it looked for %u of ours; QRTR received %u "
++	tell("adsp: %u: after %u s: %s; the DSP is node %u and has told of %u services; it looked for %u of ours; QRTR received %u "
+ 	    "and sent %u datagrams\n", step, listen_seconds, qrtr_hellos ? "HELLO BOTH WAYS" : "NO HELLO FROM THE DSP", qrtr_peer,
+ 	    services, qrtr_lookups, qrtr_in, qrtr_out);
+ 	return qrtr_hellos != 0;
+@@ -3024,9 +3125,7 @@ hakios_adsp_stop(void)
+ 		uint32_t node = qrtr_peer;
+ 		bool down;
+ 
+-		for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+-			services += qrtr_servers[i].there;
+-		}
++		services = hakios_adsp_qrtr_services(NULL, 0);
+ 		down = dsp_shutdown("the run is about to end");
+ 		/* (said again at the end: a long run's log keeps its beginning and its end, and the middle may be gone) */
+ 		tell("adsp: the audio DSP is off: it had been up%s (node %u, %u services; audio services %s), it %s, and TrustZone %s\n",
+@@ -3079,12 +3178,11 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
+ 		sleep_ms(200);
+ 	}
+ 	run_steps();
+-	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+-		services += qrtr_servers[i].there;
+-	}
++	services = hakios_adsp_qrtr_services(NULL, 0);
+ 	if (step == STEPS && dsp_started) {
+ 		tell("adsp: THE AUDIO DSP IS UP AND LINKED, its audio services up (APR), %llu ms after the kernel began on it (the "
+ 		    "root's waited for included): node %u, %u services; it stays on\n", (now_us() - began) / 1000, qrtr_peer, services);
++		hakios_mpss_qrtr_adsp_changed();
+ 		hakios_sound_dsp_up();         /* (boot-arg sound=N: the speakers' path, board/sound.c) */
+ 		hakios_mic_dsp_up();           /* (boot-arg mic=N: the microphones' path, board/mic.c) */
+ 		battmgr_start();                /* (how the battery is, from the DSP; battmgr=0: not asked) */
 diff --git a/bsd/dev/board/apn.h b/bsd/dev/board/apn.h
 new file mode 100644
 index 0000000..090444c
@@ -587,18 +842,20 @@ index e61a144..3d17291 100644
  		/* the volume at its lowest, the soft ramp 4 ms */
  		reg_update(a, CS35L43_AMP_CTRL, 0x7ffu << 3 | 7u, CS35L43_VOLUME_LOWEST << 3 | 4u);
 diff --git a/bsd/dev/board/mpss.c b/bsd/dev/board/mpss.c
-index 798e090..3d457a3 100644
+index 798e090..7ee067f 100644
 --- a/bsd/dev/board/mpss.c
 +++ b/bsd/dev/board/mpss.c
-@@ -85,6 +85,7 @@
+@@ -85,7 +85,9 @@
  #include "cache.h"
  #include <sys/board/ipa.h>
  #include <sys/board/nas.h>
 +#include "apn.h"
  #include <sys/board/qrtr.h>
++#include "qrtr_bridge.h"
  #include <sys/sysctl.h>
  #include <sys/conf.h>                   /* (2026-11-17) /dev/hakios-sms */
-@@ -1192,8 +1193,87 @@ static uint32_t pas_mpss = PAS_MPSS_DEFAULT;
+ #include <sys/uio.h>
+@@ -1192,8 +1194,87 @@ static uint32_t pas_mpss = PAS_MPSS_DEFAULT;
   * system undoes and the reading of the small image's memory below does not; and it is there only
   * once the root is mounted, so only modem=1, which waits for that on its own thread, finds it so.
   */
@@ -687,7 +944,7 @@ index 798e090..3d457a3 100644
  {
  	char path[256];
  	vfs_context_t context = vfs_context_kernel();
-@@ -1233,6 +1313,15 @@ root_file(const char *name, uint64_t *size)
+@@ -1233,6 +1314,15 @@ root_file(const char *name, uint64_t *size)
  	return data;
  }
  
@@ -703,7 +960,568 @@ index 798e090..3d457a3 100644
  /*
   * A file of fw/ in the small image (MODEM=1 userland/build.sh puts fw-modem/ there), else of /fw on the root (above).
   * *ours: the size of the memory to give back once the file is written, the file's own (root_file()); 0 for one of the
-@@ -4202,6 +4291,7 @@ hakios_mpss_qrtr(void)
+@@ -3848,6 +3938,10 @@ static struct {
+ } qrtr_servers[64];
+ static uint32_t qrtr_peer;                      /* the modem's node; 0: it has not said */
+ static uint32_t qrtr_next_port = QRTR_FIRST_PORT, qrtr_in, qrtr_out, qrtr_hellos, qrtr_lookups;
++/* (12-22 AUDIO-DIAG-PHASE-03: counted and told of in the log; nothing else) */
++static uint32_t qrtr_drops;             /* datagrams whose port was not one of ours (they are not forwarded) */
++static uint32_t qrtr_announces;         /* our NEW_SERVER announcements */
++static uint32_t qrtr_others;            /* control messages the switch below does not handle */
+ static uint32_t qrtr_hello_answered;    /* the opening of "IPCRTR" (its count) whose hello has been answered; 0: none */
+ static thread_t link_thread_is;
+ 
+@@ -3860,8 +3954,15 @@ static uint32_t rmtfs_requests, rmtfs_reads, rmtfs_writes, rmtfs_sectors_read, r
+ static uint32_t tftp_requests, tftp_served, tftp_refused, servreg_requests;
+ 
+ /* One datagram out, of any type. */
++static struct {
++	struct qrtr_header header;
++	uint8_t data[HAKIOS_QRTR_MAX];
++	bool there;
++} qrtr_to_adsp;
++
+ static int
+-qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
++qrtr_out_packet_from(uint32_t type, uint32_t from_node, uint32_t from_port, uint32_t confirm,
++    uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
+ {
+ 	uint32_t padded = (length + 3) & ~3u;
+ 	struct qrtr_header *packet;
+@@ -3876,7 +3977,8 @@ qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to
+ 	}
+ 	packet->version = 1;
+ 	packet->type = type;
+-	packet->from_node = QRTR_US;
++	packet->from_node = from_node;
++	packet->confirm = confirm;
+ 	packet->from_port = from_port;
+ 	packet->size = length;
+ 	packet->to_node = to_node;
+@@ -3888,6 +3990,431 @@ qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to
+ 	return error;
+ }
+ 
++static int
++qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
++{
++	return qrtr_out_packet_from(type, QRTR_US, from_port, 0, to_node, to_port, data, length);
++}
++
++static bool qrtr_adsp_is_stopping(void);
++
++int
++hakios_mpss_qrtr_forward_to_modem(uint32_t type, uint32_t from_node, uint32_t from_port, uint32_t confirm,
++    uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
++{
++	if (qrtr_adsp_is_stopping()) {
++		return ENOTCONN;
++	}
++	if (length == 0 || length > HAKIOS_QRTR_MAX) {
++		return EMSGSIZE;
++	}
++	return qrtr_out_packet_from(type, from_node, from_port, confirm, to_node, to_port, data, length);
++}
++
++static void
++qrtr_adsp_forward_pending(void)
++{
++	const struct qrtr_header *header = &qrtr_to_adsp.header;
++	int error;
++
++	if (!qrtr_to_adsp.there) {
++		return;
++	}
++	qrtr_to_adsp.there = false;
++	error = hakios_adsp_qrtr_forward(header->type, header->from_node, header->from_port, header->confirm,
++	    header->to_node, header->to_port, qrtr_to_adsp.data, header->size);
++	static unsigned forwards;
++	if (++forwards <= 128) {
++		tell("mpss: qrtr: FORWARD TO ADSP type %u from %u:%u to %u:%u: %s (%d)\n",
++		    header->type, header->from_node, header->from_port, header->to_node, header->to_port,
++		    error == 0 ? "SENT" : "NOT SENT", error);
++	}
++}
++
++#define QRTR_LOOKUP_QUEUE_MAX 8
++#define QRTR_LOOKUP_ANSWER_MAX 80
++#define QRTR_LOOKUP_ATTEMPT_MAX 32
++
++_Static_assert(QRTR_LOOKUP_ANSWER_MAX >= 9 + 64, "QRTR lookup must hold both service tables");
++
++struct qrtr_lookup_answer {
++	struct hakios_qrtr_service services[QRTR_LOOKUP_ANSWER_MAX];
++	bool ours[QRTR_LOOKUP_ANSWER_MAX];
++	unsigned n, total, attempt, failed;
++	uint32_t to_node, filter_service, filter_instance, retry_ms;
++	uint64_t retry_at;
++	bool there, end, overflow;
++};
++
++static struct qrtr_lookup_answer qrtr_lookup_answers[QRTR_LOOKUP_QUEUE_MAX];
++static unsigned qrtr_lookup_queued, qrtr_lookup_queue_drops, qrtr_lookup_givenup;
++static bool qrtr_hello_reset, qrtr_modem_known;
++static uint32_t qrtr_modem_node;
++static LCK_MTX_DECLARE(qrtr_adsp_announce_lock, &mpss_lock_group);
++static struct hakios_qrtr_service qrtr_adsp_announced[64];
++static unsigned qrtr_adsp_announced_n, qrtr_adsp_sent, qrtr_adsp_removed, qrtr_adsp_failed;
++static bool qrtr_adsp_stopping = true, qrtr_adsp_pending;
++static uint32_t qrtr_adsp_retry_ms = 500;
++static uint64_t qrtr_adsp_retry_at;
++static unsigned qrtr_adsp_changed_calls;
++
++int
++hakios_mpss_qrtr_modem_node(uint32_t *node)
++{
++	bool known;
++
++	lck_mtx_lock(&qrtr_lock);
++	known = qrtr_modem_known;
++	if (known) {
++		*node = qrtr_modem_node;
++	}
++	lck_mtx_unlock(&qrtr_lock);
++	return known;
++}
++
++static void
++qrtr_adsp_set_stopping(bool stopping)
++{
++	lck_mtx_lock(&qrtr_adsp_announce_lock);
++	qrtr_adsp_stopping = stopping;
++	qrtr_adsp_announced_n = 0;
++	qrtr_adsp_pending = false;
++	qrtr_adsp_retry_at = 0;
++	qrtr_adsp_retry_ms = 500;
++	qrtr_adsp_failed = 0;
++	lck_mtx_unlock(&qrtr_adsp_announce_lock);
++}
++
++static bool
++qrtr_adsp_is_stopping(void)
++{
++	bool stopping;
++
++	lck_mtx_lock(&qrtr_adsp_announce_lock);
++	stopping = qrtr_adsp_stopping;
++	lck_mtx_unlock(&qrtr_adsp_announce_lock);
++	return stopping;
++}
++
++static int
++qrtr_announce_tuple(uint32_t command, uint32_t target, const struct hakios_qrtr_service *service)
++{
++	struct qrtr_control packet = { .command = command };
++
++	if (service != NULL) {
++		packet.words[0] = service->service;
++		packet.words[1] = service->instance;
++		packet.words[2] = service->node;
++		packet.words[3] = service->port;
++	}
++	return qrtr_out_packet(command, QRTR_CONTROL, target, QRTR_CONTROL, &packet, sizeof(packet));
++}
++
++static bool
++qrtr_service_present(const struct hakios_qrtr_service *key, const struct hakios_qrtr_service *table, unsigned count)
++{
++	for (unsigned i = 0; i < count; i++) {
++		if (key->service == table[i].service && key->instance == table[i].instance &&
++		    key->node == table[i].node && key->port == table[i].port) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static uint64_t
++qrtr_bridge_now(void)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return ns;
++}
++
++/* The announcement lock serializes reconciliation and link teardown. */
++static void
++qrtr_adsp_announce(bool reset)
++{
++	struct hakios_qrtr_service snap[64];
++	uint32_t modem;
++
++	if (qrtr_adsp_stopping) {
++		return;
++	}
++	if (reset) {
++		qrtr_adsp_announced_n = 0;
++		qrtr_adsp_retry_ms = 500;
++	}
++	qrtr_adsp_pending = true;
++	if (!hakios_mpss_qrtr_modem_node(&modem)) {
++		return;
++	}
++
++	unsigned count = hakios_adsp_qrtr_services(snap, 64);
++	unsigned failed = 0;
++	for (unsigned i = 0; i < qrtr_adsp_announced_n;) {
++		const struct hakios_qrtr_service *service = &qrtr_adsp_announced[i];
++
++		if (qrtr_service_present(service, snap, count)) {
++			i++;
++			continue;
++		}
++		int error = qrtr_announce_tuple(QRTR_DEL_SERVER, modem, service);
++		tell("mpss: qrtr: ADSP ANNOUNCE DEL service %u instance %u node %u port %u: %s (%d)\n",
++		    service->service, service->instance, service->node, service->port,
++		    error == 0 ? "SENT" : "NOT SENT", error);
++		if (error != 0) {
++			failed++;
++			break;
++		}
++		qrtr_adsp_removed++;
++		qrtr_adsp_announced[i] = qrtr_adsp_announced[--qrtr_adsp_announced_n];
++	}
++	for (unsigned i = 0; i < count && failed == 0; i++) {
++		if (qrtr_service_present(&snap[i], qrtr_adsp_announced, qrtr_adsp_announced_n)) {
++			continue;
++		}
++		int error = qrtr_announce_tuple(QRTR_NEW_SERVER, modem, &snap[i]);
++		tell("mpss: qrtr: ADSP ANNOUNCE NEW service %u instance %u node %u port %u: %s (%d)\n",
++		    snap[i].service, snap[i].instance, snap[i].node, snap[i].port,
++		    error == 0 ? "SENT" : "NOT SENT", error);
++		if (error != 0) {
++			failed++;
++			break;
++		}
++		qrtr_adsp_sent++;
++		qrtr_adsp_announced[qrtr_adsp_announced_n++] = snap[i];
++	}
++	qrtr_adsp_failed = failed;
++	qrtr_adsp_pending = failed != 0;
++	if (qrtr_adsp_pending) {
++		qrtr_adsp_retry_at = qrtr_bridge_now() + (uint64_t)qrtr_adsp_retry_ms * 1000000;
++		qrtr_adsp_retry_ms = MIN(qrtr_adsp_retry_ms * 2, 5000);
++	} else {
++		qrtr_adsp_retry_at = 0;
++		qrtr_adsp_retry_ms = 500;
++	}
++}
++
++/* Called with the announcement lock held, and only logged on state changes. */
++static void
++qrtr_adsp_diag(const char *source, uint32_t *last)
++{
++	uint32_t modem = 0;
++	bool known = hakios_mpss_qrtr_modem_node(&modem);
++	unsigned count = hakios_adsp_qrtr_services(NULL, 0);
++	uint32_t state = 1 + ((count << 3) | ((unsigned)known << 2) |
++	    ((unsigned)qrtr_adsp_stopping << 1) | qrtr_adsp_pending);
++
++	if (state != *last) {
++		*last = state;
++		tell("mpss: qrtr: HM2-66 %s: stopping=%u modem_known=%u modem_node=%u snapshot=%u pending=%u\n",
++		    source, (unsigned)qrtr_adsp_stopping, (unsigned)known, modem, count,
++		    (unsigned)qrtr_adsp_pending);
++	}
++}
++
++void
++hakios_mpss_qrtr_adsp_changed(void)
++{
++	static uint32_t last;
++	os_atomic_inc(&qrtr_adsp_changed_calls, relaxed);
++	lck_mtx_lock(&qrtr_adsp_announce_lock);
++	qrtr_adsp_diag("changed", &last);
++	if (!qrtr_adsp_stopping) {
++		qrtr_adsp_retry_ms = 500;
++		qrtr_adsp_retry_at = 0;
++		qrtr_adsp_announce(false);
++	}
++	lck_mtx_unlock(&qrtr_adsp_announce_lock);
++}
++
++static void
++qrtr_lookup_append(struct qrtr_lookup_answer *answer, struct hakios_qrtr_service service, bool ours)
++{
++	if (answer->n == QRTR_LOOKUP_ANSWER_MAX) {
++		answer->overflow = true;
++		return;
++	}
++	answer->services[answer->n] = service;
++	answer->ours[answer->n++] = ours;
++}
++
++static void
++qrtr_lookup_enqueue(const struct qrtr_header *header, const struct qrtr_control *control)
++{
++	struct qrtr_lookup_answer *answer = NULL;
++	struct hakios_qrtr_service snap[64];
++	unsigned ours = 0, dsp = 0;
++
++	qrtr_lookups++;
++	for (unsigned i = 0; i < QRTR_LOOKUP_QUEUE_MAX; i++) {
++		if (!qrtr_lookup_answers[i].there) {
++			answer = &qrtr_lookup_answers[i];
++			break;
++		}
++	}
++	if (answer == NULL) {
++		if (++qrtr_lookup_queue_drops <= 128) {
++			tell("mpss: qrtr: NEW_LOOKUP REQUEST DROPPED (queue full) from node %u\n", header->from_node);
++		}
++		return;
++	}
++	memset(answer, 0, sizeof(*answer));
++	answer->to_node = header->from_node;
++	answer->filter_service = control->words[0];
++	answer->filter_instance = control->words[1];
++	answer->retry_ms = 500;
++	for (unsigned i = 0; i < sizeof(our_servers) / sizeof(our_servers[0]); i++) {
++		if (our_servers[i].port != 0 && (control->words[0] == 0 || our_servers[i].service == control->words[0]) &&
++		    (control->words[1] == 0 || our_servers[i].instance == control->words[1])) {
++			qrtr_lookup_append(answer, (struct hakios_qrtr_service){ our_servers[i].service,
++			    our_servers[i].instance, QRTR_US, our_servers[i].port }, true);
++			ours++;
++		}
++	}
++	unsigned count = hakios_adsp_qrtr_services(snap, 64);
++	for (unsigned i = 0; i < count; i++) {
++		if (snap[i].port != 0 && (answer->filter_service == 0 || snap[i].service == answer->filter_service) &&
++		    (answer->filter_instance == 0 || snap[i].instance == answer->filter_instance)) {
++			qrtr_lookup_append(answer, snap[i], false);
++			dsp++;
++		}
++	}
++	answer->total = ours + dsp;
++	if (answer->overflow || answer->n != answer->total) {
++		tell("mpss: qrtr: LOOKUP ANSWER DROPPED (list overflow) from node %u\n", header->from_node);
++		memset(answer, 0, sizeof(*answer));
++		return;
++	}
++	answer->end = answer->there = true;
++	qrtr_lookup_queued++;
++	if (qrtr_lookups <= 128) {
++		tell("mpss: qrtr: NEW_LOOKUP from node %u port %u to node %u port %u: service %u (%#x), instance %u: %u of ours, %u of the DSP\n",
++		    header->from_node, header->from_port, header->to_node, header->to_port, control->words[0],
++		    control->words[0], control->words[1], ours, dsp);
++	}
++}
++
++static void
++qrtr_lookup_release(struct qrtr_lookup_answer *answer)
++{
++	memset(answer, 0, sizeof(*answer));
++	qrtr_lookup_queued--;
++}
++
++static void
++qrtr_lookup_answer_drain(uint64_t now)
++{
++	for (unsigned i = 0; i < QRTR_LOOKUP_QUEUE_MAX && qrtr_lookup_queued != 0; i++) {
++		struct qrtr_lookup_answer *answer = &qrtr_lookup_answers[i];
++
++		if (!answer->there || now < answer->retry_at) {
++			continue;
++		}
++		if (answer->overflow || answer->n > answer->total) {
++			tell("mpss: qrtr: LOOKUP ANSWER DROPPED (list overflow), slot %u\n", i);
++			qrtr_lookup_release(answer);
++			continue;
++		}
++		while (answer->n != 0) {
++			if (qrtr_adsp_is_stopping()) {
++				return;
++			}
++			unsigned next = answer->total - answer->n;
++			const struct hakios_qrtr_service *service = &answer->services[next];
++			int error = qrtr_announce_tuple(QRTR_NEW_SERVER, answer->to_node, service);
++
++			tell("mpss: qrtr: LOOKUP ANSWER slot %u %s service %u instance %u node %u port %u: %s (%d)\n",
++			    i, answer->ours[next] ? "AP" : "ADSP", service->service, service->instance,
++			    service->node, service->port, error == 0 ? "SENT" : "NOT SENT", error);
++			if (error != 0) {
++				answer->failed++;
++				break;
++			}
++			answer->n--;
++		}
++		if (answer->n == 0 && answer->end) {
++			if (qrtr_adsp_is_stopping()) {
++				return;
++			}
++			int error = qrtr_announce_tuple(QRTR_NEW_SERVER, answer->to_node, NULL);
++
++			tell("mpss: qrtr: LOOKUP ANSWER slot %u empty: %s (%d)\n",
++			    i, error == 0 ? "SENT" : "NOT SENT", error);
++			answer->end = error != 0;
++			answer->failed += answer->end;
++		}
++		if (answer->n == 0 && !answer->end) {
++			tell("mpss: qrtr: LOOKUP ANSWER slot %u complete: %u services, %u failures\n",
++			    i, answer->total, answer->failed);
++			qrtr_lookup_release(answer);
++		} else if (++answer->attempt >= QRTR_LOOKUP_ATTEMPT_MAX) {
++			qrtr_lookup_givenup++;
++			tell("mpss: qrtr: LOOKUP ANSWER slot %u GIVEN UP: %u left, end %u, total given up %u\n",
++			    i, answer->n, (unsigned)answer->end, qrtr_lookup_givenup);
++			qrtr_lookup_release(answer);
++		} else {
++			tell("mpss: qrtr: LOOKUP ANSWER slot %u attempt %u: %u left, end %u, next in %u ms\n",
++			    i, answer->attempt, answer->n, (unsigned)answer->end, answer->retry_ms);
++			answer->retry_at = qrtr_bridge_now() + (uint64_t)answer->retry_ms * 1000000;
++			answer->retry_ms = MIN(answer->retry_ms * 2, 5000);
++		}
++	}
++}
++
++static void
++qrtr_adsp_drain(void)
++{
++	static uint32_t last;
++	static bool before_hello_logged, after_hello_logged;
++	static uint64_t next_service_check;
++	bool trace = qrtr_hello_reset ? !after_hello_logged : !before_hello_logged;
++	bool stopping;
++
++	lck_mtx_lock(&qrtr_adsp_announce_lock);
++	stopping = qrtr_adsp_stopping;
++	if (trace) {
++		qrtr_adsp_diag(qrtr_hello_reset ? "drain/HELLO" : "drain", &last);
++		if (qrtr_hello_reset) {
++			after_hello_logged = true;
++		} else {
++			before_hello_logged = true;
++		}
++	}
++	lck_mtx_unlock(&qrtr_adsp_announce_lock);
++	if (stopping) {
++		return;
++	}
++	qrtr_lookup_answer_drain(qrtr_bridge_now());
++	if (qrtr_adsp_is_stopping()) {
++		return;
++	}
++	qrtr_adsp_forward_pending();
++
++	lck_mtx_lock(&qrtr_adsp_announce_lock);
++	uint64_t now = qrtr_bridge_now();
++	if (!qrtr_adsp_stopping && now >= next_service_check && qrtr_adsp_announced_n == 0) {
++		next_service_check = now + 1000000000ULL;
++		uint32_t modem = 0;
++		if (hakios_mpss_qrtr_modem_node(&modem)) {
++			unsigned count = hakios_adsp_qrtr_services(NULL, 0);
++			if (count != 0) {
++				tell("mpss: qrtr: HM2-67 rescan: modem=%u snapshot=%u changed_calls=%u pending=%u\n",
++				    modem, count, os_atomic_load(&qrtr_adsp_changed_calls, relaxed), (unsigned)qrtr_adsp_pending);
++				if (!qrtr_adsp_pending) {
++					qrtr_adsp_pending = true;
++				}
++			}
++		}
++	}
++	if (qrtr_hello_reset || (qrtr_adsp_pending && now >= qrtr_adsp_retry_at)) {
++		qrtr_adsp_announce(qrtr_hello_reset);
++		qrtr_hello_reset = false;
++	}
++	lck_mtx_unlock(&qrtr_adsp_announce_lock);
++}
++
+ static bool
+ qrtr_matches(uint32_t service, uint32_t instance, unsigned server)
+ {
+@@ -3945,6 +4472,11 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
+ 		if (opening == qrtr_hello_answered) {
+ 			break;
+ 		}
++		lck_mtx_lock(&qrtr_lock);
++		qrtr_modem_node = header->from_node;
++		qrtr_modem_known = true;
++		lck_mtx_unlock(&qrtr_lock);
++		qrtr_hello_reset = true;
+ 		qrtr_hello_answered = opening;
+ 		error = qrtr_out_packet(QRTR_HELLO, QRTR_CONTROL, header->from_node, QRTR_CONTROL, &hello, sizeof(hello));
+ 		printf("mpss: qrtr: HELLO FROM NODE %u; ours to it: %s\n", header->from_node, error == 0 ? "SENT" : "NOT SENT");
+@@ -3991,24 +4523,15 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
+ 		}
+ 		break;
+ 	case QRTR_NEW_LOOKUP: {
+-		/* the modem looks for a service: ours that match, then the empty "new server" that ends the answer */
+-		unsigned matches = 0;
+-
+-		for (unsigned i = 0; i < sizeof(our_servers) / sizeof(our_servers[0]); i++) {
+-			if (our_servers[i].port != 0 && (control->words[0] == 0 || our_servers[i].service == control->words[0]) &&
+-			    (control->words[1] == 0 || our_servers[i].instance == control->words[1])) {
+-				qrtr_announce(header->from_node, i, false);
+-				matches++;
+-			}
+-		}
+-		qrtr_announce(header->from_node, 0, true);
+-		if (qrtr_lookups++ < 16) {
+-			printf("mpss: qrtr: the modem looks for service %u (%#x), instance %u: %u of ours\n", control->words[0],
+-			    control->words[0], control->words[1], matches);
+-		}
++		qrtr_lookup_enqueue(header, control);
+ 		break;
+ 	}
+ 	default:
++		qrtr_others++;
++		if (qrtr_others <= 64) {
++			printf("mpss: qrtr: control %u from node %u port %u to node %u port %u: not handled here (words %#x %#x %#x %#x)\n", control->command, header->from_node, header->from_port, header->to_node, header->to_port,
++			    control->words[0], control->words[1], control->words[2], control->words[3]);
++		}
+ 		break;                                  /* (a client's going, and what else there is: nothing here wants it) */
+ 	}
+ }
+@@ -4051,6 +4574,15 @@ qrtr_input(const uint8_t *data, uint32_t length)
+ 	if (qrtr_peer == 0) {
+ 		qrtr_peer = header.from_node;
+ 	}
++	uint32_t dsp = hakios_adsp_qrtr_node();
++	if (dsp != 0 && header.to_node == dsp) {
++		if (header.size <= sizeof(qrtr_to_adsp.data)) {
++			qrtr_to_adsp.header = header;
++			memcpy(qrtr_to_adsp.data, data + at, header.size);
++			qrtr_to_adsp.there = true;
++		}
++		return;
++	}
+ 	if (header.type == QRTR_RESUME_TX) {
+ 		return;                                 /* (we never ask for one: GLINK's intents hold us back already) */
+ 	}
+@@ -4078,9 +4610,12 @@ qrtr_input(const uint8_t *data, uint32_t length)
+ 	lck_mtx_unlock(&qrtr_lock);
+ 	if (receive != NULL) {
+ 		receive(context, header.from_node, header.from_port, data + at, header.size);
+-	} else if (qrtr_in <= 64) {
+-		printf("mpss: qrtr: a datagram of %u bytes from node %u port %u to our port %u: nobody here listens there\n", header.size,
+-		    header.from_node, header.from_port, header.to_port);
++	} else {
++		qrtr_drops++;
++		if (qrtr_drops <= 256) {
++			printf("mpss: qrtr: NO ROUTE, NOT FORWARDED: a datagram of %u bytes (type %u) from node %u port %u to node %u port %u (no port of ours; dropped %u)\n", header.size, header.type, header.from_node, header.from_port,
++			    header.to_node, header.to_port, qrtr_drops);
++		}
+ 	}
+ }
+ 
+@@ -4129,6 +4664,7 @@ qrtr_open(hakios_qrtr_receive_t receive, hakios_qrtr_server_t server, void *cont
+ 			port->receive = receive;
+ 			port->server = server;
+ 			port->context = context;
++			tell("mpss: qrtr: port %u opened (receive %p, server %p)\n", port->number, receive, server);
+ 		}
+ 	}
+ 	lck_mtx_unlock(&qrtr_lock);
+@@ -4176,6 +4712,7 @@ qrtr_close(struct hakios_qrtr_port *port)
+ 	if (port == NULL || port->number == 0) {
+ 		return;
+ 	}
++	tell("mpss: qrtr: port %u closed\n", port->number);
+ 	if (outside) {
+ 		lck_mtx_lock(&qrtr_calling);            /* (a callback of the port's that is running ends first) */
+ 	}
+@@ -4202,6 +4739,7 @@ hakios_mpss_qrtr(void)
  /* ---- the link's thread ----------------------------------------------------------------------------- */
  
  static volatile bool link_wanted, link_runs;
@@ -711,7 +1529,7 @@ index 798e090..3d457a3 100644
  
  /* Everything the modem says once it runs: its SMP2P item, its queue, and from that the datagrams, handed on from here. */
  static void
-@@ -4247,6 +4337,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -4247,6 +4785,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
  				gave_up = true;
  				printf("mpss: link: THE MODEM SAYS IT HAS GIVEN UP (\"slave-kernel\" = %#x)\n", dsp_state(&words));
  				show_crash_reason();
@@ -719,7 +1537,108 @@ index 798e090..3d457a3 100644
  			}
  		}
  		for (;;) {
-@@ -6409,6 +6500,12 @@ radio_name(uint8_t radio)
+@@ -4267,11 +4806,13 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+ 			lck_mtx_lock(&qrtr_calling);
+ 			qrtr_input(packet->data, packet->length);
+ 			lck_mtx_unlock(&qrtr_calling);
++			qrtr_adsp_drain();
+ 			kfree_data(packet, sizeof(*packet) + packet->length);
+ 		}
+ 		lck_mtx_lock(&qrtr_calling);
+ 		qrtr_fresh();
+ 		lck_mtx_unlock(&qrtr_calling);
++		qrtr_adsp_drain();
+ 	}
+ 	link_runs = false;
+ 	thread_terminate(current_thread());
+@@ -4283,6 +4824,13 @@ link_stop(void)
+ {
+ 	struct glink_packet *packet;
+ 
++	lck_mtx_lock(&qrtr_adsp_announce_lock);
++	tell("mpss: qrtr: HM2-67 stop: snapshot=%u changed_calls=%u announced=%u sent=%u removed=%u failed=%u\n",
++	    hakios_adsp_qrtr_services(NULL, 0), os_atomic_load(&qrtr_adsp_changed_calls, relaxed),
++	    qrtr_adsp_announced_n, qrtr_adsp_sent, qrtr_adsp_removed, qrtr_adsp_failed);
++	lck_mtx_unlock(&qrtr_adsp_announce_lock);
++	qrtr_adsp_set_stopping(true);
++
+ 	if (link_runs) {
+ 		link_wanted = false;
+ 		/*
+@@ -4316,7 +4864,17 @@ link_stop(void)
+ 	lck_mtx_lock(&qrtr_lock);
+ 	bzero(qrtr_servers, sizeof(qrtr_servers));
+ 	qrtr_peer = 0;
++	qrtr_modem_known = false;
++	qrtr_modem_node = 0;
+ 	lck_mtx_unlock(&qrtr_lock);
++	if (!link_runs) {
++		memset(qrtr_lookup_answers, 0, sizeof(qrtr_lookup_answers));
++		qrtr_lookup_queued = 0;
++		qrtr_to_adsp.there = false;
++		qrtr_hello_reset = false;
++	} else {
++		tell("mpss: qrtr: link thread still running; preserving bridge queues\n");
++	}
+ }
+ 
+ /* ---- the modem's file systems: RMTFS, a service of ours on QRTR ----------------------------------- */
+@@ -4847,6 +5405,7 @@ static void
+ qrtr_announce(uint32_t node, unsigned server, bool end)
+ {
+ 	struct qrtr_control packet = { .command = QRTR_NEW_SERVER };
++	int error;
+ 
+ 	if (!end) {
+ 		packet.words[0] = our_servers[server].service;
+@@ -4854,7 +5413,15 @@ qrtr_announce(uint32_t node, unsigned server, bool end)
+ 		packet.words[2] = QRTR_US;
+ 		packet.words[3] = our_servers[server].port;
+ 	}
+-	qrtr_out_packet(QRTR_NEW_SERVER, QRTR_CONTROL, node, QRTR_CONTROL, &packet, sizeof(packet));
++	error = qrtr_out_packet(QRTR_NEW_SERVER, QRTR_CONTROL, node, QRTR_CONTROL, &packet, sizeof(packet));
++	if (!end) {
++		qrtr_announces++;
++		if (qrtr_announces <= 128) {
++			printf("mpss: qrtr: ANNOUNCE to node %u: our service %u, instance %u, at node %u port %u: %s\n", node,
++			    packet.words[0], packet.words[1], packet.words[2], packet.words[3],
++			    error == 0 ? "SENT" : "NOT SENT");
++		}
++	}
+ }
+ 
+ static void
+@@ -6203,11 +6770,14 @@ step_link(void)
+ 	glink.trace = 60;
+ 	glink.up = true;
+ 	qrtr_hellos = qrtr_in = qrtr_out = qrtr_lookups = qrtr_hello_answered = 0;
++	qrtr_drops = qrtr_announces = qrtr_others = 0;
+ 	doorbell.since = began = now_us();
+ 	glink_say(GLINK_VERSION, GLINK_VERSION_1, glink.features, NULL, 0);
+ 	lck_mtx_unlock(&glink_lock);
++	qrtr_adsp_set_stopping(false);
+ 	link_wanted = link_runs = true;
+ 	if (kernel_thread_start(link_thread, NULL, &thread) != KERN_SUCCESS) {
++		qrtr_adsp_set_stopping(true);
+ 		link_wanted = link_runs = false;
+ 		printf("mpss: %u: no thread\n", step);
+ 		return false;
+@@ -6242,6 +6812,14 @@ step_qrtr(void)
+ 	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+ 		services += qrtr_servers[i].there;
+ 	}
++	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
++		if (qrtr_servers[i].there) {
++			printf("mpss: qrtr: KNOWN SERVICE %u (%#x), instance %u, at node %u port %u\n", qrtr_servers[i].service,
++			    qrtr_servers[i].service, qrtr_servers[i].instance, qrtr_servers[i].node, qrtr_servers[i].port);
++		}
++	}
++	printf("mpss: qrtr DIAG: drops %u, announces %u, lookups %u, other control %u\n", qrtr_drops, qrtr_announces,
++	    qrtr_lookups, qrtr_others);
+ 	printf("mpss: %u: after %u s: %s; the DSP is node %u and has told of %u services; it looked for %u of ours; QRTR received %u "
+ 	    "and sent %u datagrams\n", step, listen_seconds, qrtr_hellos ? "HELLO BOTH WAYS" : "NO HELLO FROM THE DSP", qrtr_peer,
+ 	    services, qrtr_lookups, qrtr_in, qrtr_out);
+@@ -6409,6 +6987,12 @@ radio_name(uint8_t radio)
  }
  
  static void wds_advance(void);
@@ -732,7 +1651,7 @@ index 798e090..3d457a3 100644
  static volatile bool wds_registered;      /* NAS says the modem is registered (set by nas_changed) */
  static void probe_dump(const char *who, const uint8_t *m, size_t length);
  
-@@ -6416,7 +6513,12 @@ static void probe_dump(const char *who, const uint8_t *m, size_t length);
+@@ -6416,7 +7000,12 @@ static void probe_dump(const char *who, const uint8_t *m, size_t length);
  static void
  nas_changed(__unused void *context, const struct hakios_nas_state *state)
  {
@@ -745,7 +1664,7 @@ index 798e090..3d457a3 100644
  	cellular_registered = state->registered;
  	snprintf(cellular_operator, sizeof(cellular_operator), "%s", state->registered ? state->operator_name : "");
  	cellular_mcc = state->registered ? state->mcc : 0;
-@@ -6470,10 +6572,12 @@ void hakios_cell_nas_summary(char *out, size_t size);
+@@ -6470,10 +7059,12 @@ void hakios_cell_nas_summary(char *out, size_t size);
  void
  hakios_cell_nas_summary(char *out, size_t size)
  {
@@ -760,7 +1679,7 @@ index 798e090..3d457a3 100644
  }
  
  /* A datagram for our DMS port: the answer to our one question. From the link's thread. */
-@@ -6814,6 +6918,7 @@ static bool keep;                       /* (defined below: the DSP and the link
+@@ -6814,6 +7405,7 @@ static bool keep;                       /* (defined below: the DSP and the link
  #define QMI_WDS                 0x01
  #define WDS_START_NETWORK_INTERFACE 0x0020
  #define WDS_STOP_NETWORK_INTERFACE 0x0021
@@ -768,7 +1687,7 @@ index 798e090..3d457a3 100644
  #define WDS_GET_CURRENT_SETTINGS 0x002d
  #define WDS_BIND_MUX_DATA_PORT  0x00a2
  #define WDS_SET_IP_FAMILY       0x004d
-@@ -6833,7 +6938,21 @@ static volatile bool wds_bind_sent, wds_start_pending;
+@@ -6833,7 +7425,21 @@ static volatile bool wds_bind_sent, wds_start_pending;
  static uint64_t wds_last_try;           /* when the bind or the session was last sent, for the retry */
  static uint32_t wds_handle;
  static void wds_send_start(void);
@@ -790,7 +1709,7 @@ index 798e090..3d457a3 100644
  
  /*
   * Before the session, the modem is told where its data goes and how it is framed, in the order
-@@ -6991,8 +7110,18 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
+@@ -6991,8 +7597,18 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
  	}
  	probe_dump("wds", m, length);
  	message = (uint16_t)(m[3] | m[4] << 8);
@@ -811,7 +1730,7 @@ index 798e090..3d457a3 100644
  
  		if ((v = qmi_tlv(m, length, 2, &size)) != NULL && size >= 4) {
  			result = (uint32_t)(v[0] | v[1] << 8);
-@@ -7001,6 +7130,10 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
+@@ -7001,6 +7617,10 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
  		if ((v = qmi_tlv(m, length, 0x10, &size)) != NULL && size >= 2) {
  			reason = (uint32_t)(v[0] | v[1] << 8);
  		}
@@ -822,7 +1741,7 @@ index 798e090..3d457a3 100644
  		if (result == 0 && (v = qmi_tlv(m, length, 0x01, &size)) != NULL && size >= 4) {
  			uint8_t ask[14] = { 0, 0x42, 0, WDS_GET_CURRENT_SETTINGS & 0xff, WDS_GET_CURRENT_SETTINGS >> 8, 7, 0, 0x10, 4, 0,
  					    0x10, 0xa3, 0, 0 };      /* DNS, the address, the gateway, the MTU, the IP family */
-@@ -7016,11 +7149,46 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
+@@ -7016,11 +7636,46 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
  			tell("mpss: wds: THE DATA SESSION IS STARTED (handle %#x); its settings asked for\n", wds_handle);
  			qrtr_send(wds_port, wds_node, wds_port_number, ask, sizeof(ask));
  		} else {
@@ -871,7 +1790,7 @@ index 798e090..3d457a3 100644
  	} else if (m[0] == 2 && message == WDS_BIND_MUX_DATA_PORT) {
  		uint32_t result = ~0u, error = ~0u;
  
-@@ -7189,6 +7357,9 @@ wds_advance(void)
+@@ -7189,6 +7844,9 @@ wds_advance(void)
  	if (!data_wanted()) {
  		return;                 /* (2026-12-15) mobile data off or airplane mode (kern.hakios.cellular_mode) */
  	}
@@ -881,7 +1800,7 @@ index 798e090..3d457a3 100644
  	if (wds_registered && !wds_start_pending && now_us() - wds_last_try >= WDS_RETRY_US) {
  		if (__atomic_exchange_n(&wds_start_pending, true, __ATOMIC_SEQ_CST)) {
  			return;                 /* (the other thread is starting it) */
-@@ -7204,6 +7375,7 @@ wds_send_start(void)
+@@ -7204,6 +7862,7 @@ wds_send_start(void)
  	uint8_t request[7 + 4 + 3 + 100];
  	unsigned at = 7;
  	char apn[64] = "";
@@ -889,7 +1808,7 @@ index 798e090..3d457a3 100644
  
  	if (wds_port == NULL || wds_port_number == 0) {
  		return;
-@@ -7217,12 +7389,63 @@ wds_send_start(void)
+@@ -7217,12 +7876,63 @@ wds_send_start(void)
  		request[at++] = 0x14; request[at++] = (uint8_t)n; request[at++] = 0;
  		memcpy(request + at, apn, n);
  		at += n;
@@ -954,7 +1873,7 @@ index 798e090..3d457a3 100644
  static void
  wds_close(void)
  {
-@@ -7364,6 +7587,8 @@ uim_slot_status(const uint8_t *m, size_t length)
+@@ -7364,6 +8074,8 @@ uim_slot_status(const uint8_t *m, size_t length)
  {
  	uint16_t size = 0;
  	const uint8_t *v;
@@ -963,7 +1882,7 @@ index 798e090..3d457a3 100644
  	if ((v = qmi_tlv(m, length, 0x10, &size)) != NULL && size >= 1) {
  		unsigned at = 1;
  
-@@ -7398,7 +7623,7 @@ uim_slot_status(const uint8_t *m, size_t length)
+@@ -7398,7 +8110,7 @@ uim_slot_status(const uint8_t *m, size_t length)
  			at += 1 + n;
  		}
  	}
@@ -972,7 +1891,7 @@ index 798e090..3d457a3 100644
  		tell("mpss: uim: slot status answered: %s EID\n", qmi_tlv(m, length, 0x12, &size) != NULL ? "no readable" : "no");
  	}
  }
-@@ -7635,6 +7860,99 @@ uim_ask_slots(void)
+@@ -7635,6 +8347,99 @@ uim_ask_slots(void)
  	(void)qrtr_send(uim_port, uim_node, uim_port_number, question, sizeof(question));
  }
  
@@ -1072,7 +1991,7 @@ index 798e090..3d457a3 100644
  /* The three questions, sent; the answers come to uim_receive() and nas2_receive(). */
  static void
  sim_probe(void)
-@@ -8507,19 +8825,6 @@ ipv6_text(char *out, size_t n, const uint8_t *a)
+@@ -8507,19 +9312,6 @@ ipv6_text(char *out, size_t n, const uint8_t *a)
  	}
  }
  
@@ -1092,7 +2011,7 @@ index 798e090..3d457a3 100644
  
  /*
   * Start Network Interface for the IMS PDN: IPv6, and profile 3 (the captured Swiss flow) or the APN the modem asked for by
-@@ -10798,6 +11103,11 @@ nas_keep_registered(void)
+@@ -10798,6 +11590,11 @@ nas_keep_registered(void)
  		tries = 0;
  		return;
  	}
@@ -1104,7 +2023,7 @@ index 798e090..3d457a3 100644
  	if (lost_at == 0) {
  		lost_at = now;
  		return;
-@@ -10846,7 +11156,6 @@ nas_keep_registered(void)
+@@ -10846,7 +11643,6 @@ nas_keep_registered(void)
   * the modem's answers, which the link's thread brings. A step the modem refuses is tried again after 5 s.
   */
  static uint64_t mode_retry_at;
@@ -1112,7 +2031,7 @@ index 798e090..3d457a3 100644
  
  static bool
  cellular_mode_pending(void)
-@@ -10937,10 +11246,37 @@ static void
+@@ -10937,10 +11733,37 @@ static void
  nas_thread(__unused void *parameter, __unused wait_result_t result)
  {
  	while (nas_wanted) {
@@ -1150,7 +2069,7 @@ index 798e090..3d457a3 100644
  		if (nas_opened && nas.connected) {
  			nas_polls += hakios_nas_client_poll(&nas) == 0;
  			nas_keep_registered();
-@@ -10984,6 +11320,7 @@ nas_stop(void)
+@@ -10984,6 +11807,7 @@ nas_stop(void)
  		qrtr_close(dms_port);
  		dms_port = NULL;
  	}
@@ -1265,6 +2184,63 @@ index 597d336..c923580 100644
  		client->transaction++;
  		if (client->transaction == 0) client->transaction++;
  		request[1] = (uint8_t)client->transaction;
+diff --git a/bsd/dev/board/qrtr_bridge.h b/bsd/dev/board/qrtr_bridge.h
+new file mode 100644
+index 0000000..c415389
+--- /dev/null
++++ b/bsd/dev/board/qrtr_bridge.h
+@@ -0,0 +1,18 @@
++#ifndef HAKIOS_QRTR_BRIDGE_H
++#define HAKIOS_QRTR_BRIDGE_H
++#include <sys/types.h>
++
++struct hakios_qrtr_service { uint32_t service, instance, node, port; };
++
++/* adsp.c 提供 */
++uint32_t hakios_adsp_qrtr_node(void);                                     /* 5 = DSP 的 node；0 = 未知 */
++unsigned hakios_adsp_qrtr_services(struct hakios_qrtr_service *out, unsigned max);   /* 快照，返回条数 */
++int hakios_adsp_qrtr_forward(uint32_t type, uint32_t from_node, uint32_t from_port, uint32_t confirm,
++                             uint32_t to_node, uint32_t to_port, const void *data, uint32_t length);
++
++/* mpss.c 提供 */
++int  hakios_mpss_qrtr_modem_node(uint32_t *node);                          /* 1 = 已知（*node 可为 0） */
++int  hakios_mpss_qrtr_forward_to_modem(uint32_t type, uint32_t from_node, uint32_t from_port, uint32_t confirm,
++                                       uint32_t to_node, uint32_t to_port, const void *data, uint32_t length);
++void hakios_mpss_qrtr_adsp_changed(void);                                  /* adsp 表变了 → 对账/通告 */
++#endif
+diff --git a/bsd/dev/board/rear.c b/bsd/dev/board/rear.c
+index 3701af8..c67e929 100755
+--- a/bsd/dev/board/rear.c
++++ b/bsd/dev/board/rear.c
+@@ -419,6 +419,16 @@ rear_start(void *arg, wait_result_t wr_)
+ 		    control);
+ 		goto out;
+ 	}
++	/* Pandora VIG2, within the display block already checked above. Read only. */
++	if (strcmp(board->name, "pandora") == 0) {
++		vm_offset_t vig2 = ml_io_map(0x0983e000, 0x1000);
++
++		if (vig2 != 0) {
++			say("rear: PANDORA PROBE DSI1=%#x VIG2 size=%#x source=%#x stride=%#x format=%#x\n",
++			    control, rd(vig2), rd(vig2 + 0x14), rd(vig2 + 0x24), rd(vig2 + 0x30));
++		}
++		goto out;
++	}
+ 	packet_phys = low + (uint64_t)mb * 1024 * 1024 - PAGE_SIZE + PACKET_OFFSET;
+ 	page = (volatile uint8_t *)ml_io_map_wcomb((vm_offset_t)(packet_phys & ~(uint64_t)PAGE_MASK), PAGE_SIZE);
+ 	rear_fb = (volatile uint8_t *)ml_io_map_wcomb((vm_offset_t)(REAR_FB_PHYS & ~0xfffull),
+@@ -483,7 +493,10 @@ hakios_rear_init(void)
+ 	uint32_t on = 1;
+ 	thread_t thread;
+ 
+-	if (!hakios_board_has(HAKIOS_HAS_REAR_DISPLAY)) {
++	const struct hakios_board *board = hakios_board();
++	bool pandora = board != NULL && strcmp(board->name, "pandora") == 0;
++
++	if (!pandora && !hakios_board_has(HAKIOS_HAS_REAR_DISPLAY)) {
+ 		return;
+ 	}
+ 	(void)PE_parse_boot_argn("rear", &on, sizeof(on));
 diff --git a/bsd/dev/board/sm8850_adsp_deep.h b/bsd/dev/board/sm8850_adsp_deep.h
 new file mode 100644
 index 0000000..131b55c
@@ -1605,7 +2581,7 @@ index 44d16bd..51b27b7 100644
  	0x00000004, 0x00000000, 0x00000002, 0x00000000, 0x0000437f, 0x0800113c, 0x00000010, 0x00000000,
  	0x00000000, 0x00000000, 0x00000004, 0x00000000, 0x00004612, 0x08001016, 0x00000004, 0x00000000,
 diff --git a/bsd/dev/board/sm8850_dsp.c b/bsd/dev/board/sm8850_dsp.c
-index 9747ed3..7f59961 100644
+index 9747ed3..449ad0e 100644
 --- a/bsd/dev/board/sm8850_dsp.c
 +++ b/bsd/dev/board/sm8850_dsp.c
 @@ -166,6 +166,7 @@ void hakios_cs35l43_speakerphone(bool on, int32_t volume, uint32_t ear_gain);
@@ -1678,7 +2654,23 @@ index 9747ed3..7f59961 100644
  #define MDT_HASH(flags)         (((flags) >> 24 & 7) == 2)
  #define MAX_SEGMENTS            64      /* redwood's image has 37, popsicle's 50 (adsp.b00 to adsp.b49) */
  
-@@ -3865,11 +3874,21 @@ gpr_input(const uint8_t *data, uint32_t length)
+@@ -3837,6 +3846,15 @@ gpr_input(const uint8_t *data, uint32_t length)
+ 		printf("adsp: gpr: a packet with a header of %u bytes in %u: dropped\n", size, length);
+ 		return;
+ 	}
++	/* (12-22 AUDIO-DIAG-PHASE-03) APM module events: logged raw, then handled exactly as before (not an answer) */
++	if (header[5] == 0x03001000u) {
++		uint32_t ev[8] = { 0 }, evw = MIN(length - size, (uint32_t)sizeof(ev));
++
++		memcpy(ev, data + size, evw);
++		tell("adsp: gpr: EVENT 0x03001000 (APM_EVENT_MODULE_TO_CLIENT) from domain %u port %#x: token %#x, %u bytes; apm_module_event_t (confirmed: event_id, event_payload_size) = %#x %u; raw words: %#x %#x %#x %#x %#x %#x\n",
++		    header[1] >> 8 & 0xff, header[2], header[4], length - size, ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6],
++		    ev[7]);
++	}
+ 	if ((header[5] == DATA_CMD_RSP_WR_SH_MEM_EP_DATA_BUFFER_DONE || header[5] == DATA_CMD_RSP_WR_SH_MEM_EP_DATA_BUFFER_DONE_V2) &&
+ 	    length >= size + 16) {
+ 		/* {address low, high, handle, status}: counted, not an answer to the command being waited for */
+@@ -3865,11 +3883,21 @@ gpr_input(const uint8_t *data, uint32_t length)
  		return;
  	}
  	if (gpr.awaited != 0 && header[4] != gpr.awaited) {
@@ -1688,14 +2680,14 @@ index 9747ed3..7f59961 100644
 +		uint32_t n = MIN(length - size, (uint32_t)sizeof(w));
 +		char txt[160];
 +		unsigned t = 0;
++
++		memcpy(w, data + size, n);
++		for (unsigned i = 0; i < n && t < sizeof(txt) - 1; i++) {
++			unsigned char c = ((const unsigned char *)w)[i];
  
 -		memcpy(w, data + size, MIN(length - size, (uint32_t)sizeof(w)));
 -		tell("adsp: gpr: a late answer (token %#x, not %#x): opcode %#x, %#x %#x\n", header[4], gpr.awaited, header[5], w[0],
 -		    w[1]);
-+		memcpy(w, data + size, n);
-+		for (unsigned i = 0; i < n && t < sizeof(txt) - 1; i++) {
-+			unsigned char c = ((const unsigned char *)w)[i];
-+
 +			txt[t++] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
 +		}
 +		txt[t] = 0;
@@ -1704,7 +2696,7 @@ index 9747ed3..7f59961 100644
  		return;
  	}
  	gpr.length = MIN(length - size, (uint32_t)sizeof(gpr.words));
-@@ -3931,6 +3950,7 @@ gpr_ask(uint32_t src_port, uint32_t dest_port, uint32_t opcode, const void *payl
+@@ -3931,6 +3959,7 @@ gpr_ask(uint32_t src_port, uint32_t dest_port, uint32_t opcode, const void *payl
   * (APM_PARAM_ID_SUB_GRAPH_LIST). Each is answered by GPR_BASIC_RSP_RESULT: the opcode, then the status (0: done).
   */
  #include "sm8850_adsp_graph.h"
@@ -1712,7 +2704,7 @@ index 9747ed3..7f59961 100644
  
  #define APM_CMD_GRAPH_OPEN              0x01001000u
  #define APM_CMD_GRAPH_CLOSE             0x01001004u
-@@ -4057,17 +4077,20 @@ graph_try(uint32_t src_port)
+@@ -4057,17 +4086,20 @@ graph_try(uint32_t src_port)
  #define PARAM_ID_RSC_AUDIO_HW_CLK       0x0800102Cu
  #define PRM_HW_CORE_LPASS               1u
  #define CLOCK_PRI_TDM_IBIT              0x200u
@@ -1738,7 +2730,7 @@ index 9747ed3..7f59961 100644
  
  static const int16_t tone_1khz[48] = {
  	0, 428, 848, 1254, 1638, 1995, 2317, 2600, 2838, 3028, 3165, 3249, 3277, 3249, 3165, 3028, 2838, 2600, 2317, 1995,
-@@ -4257,6 +4280,41 @@ static void play_down(void);
+@@ -4257,6 +4289,41 @@ static void play_down(void);
   * calibrated, its formats set, prepared and started. amp_gain: the amplifiers set up too (powered down) at that
   * gain (0..20 dB), or ~0u for none. The memory's periods are filled with the tone if `tone', silence otherwise.
   */
@@ -1780,7 +2772,7 @@ index 9747ed3..7f59961 100644
  static bool
  play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
  {
-@@ -4270,10 +4328,8 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+@@ -4270,10 +4337,8 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
  	playing.src_port = src_port;
  	playing.list[0] = GPR_APM_IID;
  	playing.list[1] = APM_PARAM_ID_SUB_GRAPH_LIST;
@@ -1793,7 +2785,7 @@ index 9747ed3..7f59961 100644
  	}
  	playing.list[4] = subgraphs;
  	playing.list[2] = 4 + 4 * subgraphs;
-@@ -4314,7 +4370,7 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+@@ -4314,7 +4379,7 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
  	playing.memory = memory;
  	/* every period the tone, whole cycles (20 ms = 20 of them), both channels; or silence */
  	for (uint32_t period = 0; period < PLAY_PERIODS; period++) {
@@ -1802,7 +2794,7 @@ index 9747ed3..7f59961 100644
  
  		for (uint32_t f = 0; f < 960; f++) {
  			s[2 * f] = s[2 * f + 1] = tone ? tone_1khz[f % 48] : 0;
-@@ -4337,55 +4393,71 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
+@@ -4337,55 +4402,71 @@ play_up(uint32_t src_port, uint32_t amp_gain, bool tone)
  		playing.handle = gpr.words[0];
  		tell("adsp: %u: play: the shared memory mapped on the APM: handle %#x\n", step, playing.handle);
  	}
@@ -1900,7 +2892,7 @@ index 9747ed3..7f59961 100644
  		playing.amps = hakios_cs35l43_prepare(amp_gain);
  		tell("adsp: %u: play: the amplifiers %s (gain %u dB)\n", step, playing.amps ? "SET UP" :
  		    "NOT ALL SET UP: they stay off", amp_gain);
-@@ -4411,17 +4483,31 @@ play_in_flight(void)
+@@ -4411,17 +4492,31 @@ play_in_flight(void)
  	return playing.sent - (gpr.written - playing.written0);
  }
  
@@ -1935,7 +2927,7 @@ index 9747ed3..7f59961 100644
  	/* {address, handle, size, timestamp (none), flags 0, no metadata: address, handle, size} */
  	uint32_t buffer[11] = { (uint32_t)address, (uint32_t)(address >> 32), playing.handle, PLAY_PERIOD_BYTES, 0, 0, 0, 0, 0, 0, 0 };
  
-@@ -4626,9 +4712,10 @@ spk_sink(const int16_t *frames, uint32_t count)
+@@ -4626,9 +4721,10 @@ spk_sink(const int16_t *frames, uint32_t count)
  	}
  	spk_in.burst_frames += count;
  	spk_last_write_us = now;
@@ -1949,7 +2941,7 @@ index 9747ed3..7f59961 100644
  	return taken;
  }
  
-@@ -4928,6 +5015,17 @@ spk_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -4928,6 +5024,17 @@ spk_thread(__unused void *parameter, __unused wait_result_t result)
  		uint32_t extra_now, generation_now;
  		bool muted_now;
  
@@ -1967,7 +2959,7 @@ index 9747ed3..7f59961 100644
  		while (play_in_flight() < 4) {
  			uint32_t flight = play_in_flight();
  			uint64_t wrote = spk_last_write_us;
-@@ -4937,8 +5035,23 @@ spk_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -4937,8 +5044,23 @@ spk_thread(__unused void *parameter, __unused wait_result_t result)
  				break;          /* the DSP has enough for now: this period is filled once iOS's next cycle is in */
  			}
  			spk_fill(play_next(), active, flight);
@@ -1991,7 +2983,7 @@ index 9747ed3..7f59961 100644
  		if (done0_us == 0 && gpr.written_us != 0) {
  			/* the DSP's first "done" since the path came up: its rate is reckoned from here */
  			done0 = last_done = gpr.written;
-@@ -6440,7 +6553,7 @@ voice_session(uint32_t src_port, uint32_t state)
+@@ -6440,7 +6562,7 @@ voice_session(uint32_t src_port, uint32_t state)
   */
  #define APM_CMD_REGISTER_CFG    0x01001008u
  #define APM_CMD_DEREGISTER_CFG  0x01001009u
@@ -2000,7 +2992,7 @@ index 9747ed3..7f59961 100644
  #define VCAL_IOVA               0x30000000ull   /* 2 MB slots 0x180.. of touch's bank (radio ends at 0x30000000, camera from 0x3c000000) */
  #define VCAL_DSP_ADDRESS        (VCAL_IOVA | 1ull << 32)
  #define VCAL_STREAM             0x1001u
-@@ -6698,10 +6811,17 @@ voice_graphs(uint32_t src_port)
+@@ -6698,10 +6820,17 @@ voice_graphs(uint32_t src_port)
  		wr(tlmm + 0x1000UL * play_pins[i], 1u << 2 | 3u << 6);  /* function 1, 8 mA, no pull (as play_up) */
  	}
  	{
@@ -2019,7 +3011,16 @@ index 9747ed3..7f59961 100644
  	amps = hakios_cs35l43_prepare(MIN(gain, 20u));
  	bool on_speaker = voice_speaker;
  	hakios_cs35l43_earpiece(!on_speaker);
-@@ -6739,14 +6859,45 @@ voice_graphs(uint32_t src_port)
+@@ -6732,21 +6861,52 @@ voice_graphs(uint32_t src_port)
+ 	}
+ 	{
+ 		const uint32_t p[] = { VCPM_IID, 0x080011bcu, 4, 0, VOICE_VSID, 0,
+-			0x465b, 0x08001024u, 12, 0, 48000, 0x00020020, 0x00020001, 0,
+-			0x41dd, 0x08001024u, 12, 0, 48000, 0x00020020, 0x00020001, 0 };
++			0x465b, 0x08001024u, 12, 0, 48000, 0x00010020, 0x00000001, 0,
++			0x41dd, 0x08001024u, 12, 0, 48000, 0x00010020, 0x00000001, 0 };
+ 
+ 		voice_set(rx, GPR_APM_IID, p, sizeof(p), "VCPM + the RX MFCs' output (through the APM)");
  	}
  	voice_session(rx, 0);
  	{
@@ -2071,7 +3072,7 @@ index 9747ed3..7f59961 100644
  		goto down;
  	}
  	{
-@@ -6856,17 +7007,31 @@ voice_thread(__unused void *parameter, __unused wait_result_t result)
+@@ -6856,17 +7016,31 @@ voice_thread(__unused void *parameter, __unused wait_result_t result)
  			continue;
  		}
  		voice_active = true;
@@ -2871,3 +3872,453 @@ index 0660ece..e6d7c1e 100644
  	loader_checkpoint(44);
  	cpu_bootstrap();
  	loader_checkpoint(13);
+diff --git a/osfmk/arm64/loader_return.c b/osfmk/arm64/loader_return.c
+index 634fb92..310f9c8 100644
+--- a/osfmk/arm64/loader_return.c
++++ b/osfmk/arm64/loader_return.c
+@@ -34,9 +34,9 @@
+  * recent part (a ring); room is left for what is appended on the way out (the kernel message
+  * buffer, a panic's text). loader_log_linearize() puts the pieces in order before returning.
+  */
+-#define LOADER_LOG_SIZE (1536 * 1024)
++#define LOADER_LOG_SIZE (24 * 1024 * 1024)
+ #define LOADER_LOG_HEAD (256 * 1024)
+-#define LOADER_LOG_RING (1024 * 1024)
++#define LOADER_LOG_RING (LOADER_LOG_SIZE - LOADER_LOG_HEAD - 256 * 1024)
+ 
+ #if defined(GENERIC_GIC_V3_IRQ)
+ extern void gic_v3_irq_quiesce(void);
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 768efa7..9d423cf 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -146,6 +146,7 @@ static uint32_t sched_clutch_run_bucket_decr(sched_clutch_t, sched_bucket_t);
+ 
+ /* Clutch membership management */
+ static boolean_t sched_clutch_thread_insert(sched_clutch_root_t, thread_t, integer_t);
++static void sched_clutch_thread_remove_internal(sched_clutch_root_t, thread_t, uint64_t, sched_clutch_bucket_options_t, bool);
+ static void sched_clutch_thread_remove(sched_clutch_root_t, thread_t, uint64_t, sched_clutch_bucket_options_t);
+ static thread_t sched_clutch_hierarchy_thread_highest(sched_clutch_root_t, processor_t, thread_t, sched_clutch_traverse_mode_t);
+ 
+@@ -1963,27 +1964,131 @@ sched_clutch_bucket_group_cpu_usage_update(
+ 	os_atomic_add(&(clutch_bucket_group->scbg_cpu_data.cpu_data.scbcd_cpu_used), (clutch_cpu_data_t)delta, relaxed);
+ }
+ 
+-/*
+- * sched_clutch_bucket_group_cpu_pending_adjust()
+- *
+- * Routine to calculate the adjusted CPU usage value based on the pending intervals. The calculation is done
+- * such that one "pending interval" provides one point improvement in interactivity score.
+- */
++static inline uint8_t
++sched_clutch_ui_critical_interactivity_floor(
++	uint32_t tg_flags,
++	sched_bucket_t bucket,
++	uint8_t score)
++{
++	if ((tg_flags & THREAD_GROUP_FLAGS_CRITICAL) == 0u || bucket > TH_BUCKET_SHARE_DF) {
++		return score;
++	}
++	uint8_t floor = score;
++	if (bucket == TH_BUCKET_SHARE_FG || bucket == TH_BUCKET_SHARE_IN) {
++		const uint32_t max_score = (uint32_t)sched_clutch_bucket_group_interactive_pri * 2u;
++		floor = max_score > UINT8_MAX ? UINT8_MAX : (uint8_t)max_score;
++	} else if (bucket == TH_BUCKET_SHARE_DF) {
++		floor = sched_clutch_bucket_group_interactive_pri;
++	}
++	return score < floor ? floor : score;
++}
++
+ static inline uint64_t
+-sched_clutch_bucket_group_cpu_pending_adjust(
+-	uint64_t cpu_used,
+-	uint64_t cpu_blocked,
+-	uint8_t pending_intervals)
++sched_clutch_bounded_interactivity_delta(
++	uint64_t pending_delta,
++	uint64_t thread_quantum,
++	int bucket_load,
++	int cpu_count)
++{
++	if (bucket_load <= 0) {
++		return pending_delta;
++	}
++	const int max_load = cpu_count > 0 ? cpu_count * 2 : 2;
++	const int effective_load = bucket_load > max_load ? max_load : bucket_load;
++	return pending_delta + ((uint64_t)effective_load * thread_quantum);
++}
++
++static inline uint8_t
++sched_clutch_pending_intervals_clamped(uint64_t pending_delta, uint64_t interactivity_delta)
+ {
+-	uint64_t cpu_used_adjusted = 0;
+-	if (cpu_blocked < cpu_used) {
+-		cpu_used_adjusted = (sched_clutch_bucket_group_interactive_pri * cpu_blocked * cpu_used);
+-		cpu_used_adjusted = cpu_used_adjusted / ((sched_clutch_bucket_group_interactive_pri * cpu_blocked) + (cpu_used * pending_intervals));
++	if (interactivity_delta == 0 || pending_delta < interactivity_delta) {
++		return 0;
++	}
++	uint64_t intervals = pending_delta / interactivity_delta;
++	return intervals > UINT8_MAX ? UINT8_MAX : (uint8_t)intervals;
++}
++
++static inline uint8_t
++sched_clutch_score_from_pair(uint64_t cpu_used, uint64_t cpu_blocked, uint8_t interactive_pri, uint8_t fallback_score)
++{
++	if (cpu_blocked == 0 && cpu_used == 0) {
++		return fallback_score;
++	}
++	if (interactive_pri == 0) {
++		return 0;
++	}
++	uint64_t limit = UINT64_MAX / interactive_pri;
++	while (cpu_used > limit || cpu_blocked > limit) {
++		cpu_used >>= 1;
++		cpu_blocked >>= 1;
++	}
++	if (cpu_blocked > cpu_used) {
++		return (uint8_t)(interactive_pri + (((uint64_t)interactive_pri * (cpu_blocked - cpu_used)) / cpu_blocked));
++	}
++	return (uint8_t)(((uint64_t)interactive_pri * cpu_blocked) / cpu_used);
++}
++
++/*
++ * Shift (cpu_used, cpu_blocked) along their window total so each pending interval raises the
++ * interactivity score by +1 even when cpu_blocked has decayed to 0 (avoiding 0/0 collapse).
++ */
++static inline void
++sched_clutch_bucket_group_cpu_pending_adjust_pair(
++	uint64_t *cpu_used,
++	uint64_t *cpu_blocked,
++	uint8_t pending_intervals,
++	uint8_t interactive_pri,
++	uint8_t fallback_score,
++	uint64_t min_window)
++{
++	if (pending_intervals == 0 || interactive_pri == 0) {
++		return;
++	}
++	uint64_t used = *cpu_used;
++	uint64_t blocked = *cpu_blocked;
++	uint32_t max_score = (uint32_t)interactive_pri * 2u;
++	uint32_t cur = sched_clutch_score_from_pair(used, blocked, interactive_pri, fallback_score);
++	if (cur > max_score) {
++		cur = max_score;
++	}
++	uint32_t target = cur + (uint32_t)pending_intervals;
++	if (target > max_score) {
++		target = max_score;
++	}
++	uint64_t total = used + blocked;
++	if (total < used) {
++		total = UINT64_MAX;
++	}
++	if (total < min_window) {
++		total = min_window;
++	}
++	uint64_t max_total = UINT64_MAX / interactive_pri;
++	if (total > max_total) {
++		total = max_total;
++	}
++	if (total == 0) {
++		return;
++	}
++	uint64_t m = interactive_pri;
++	if (target <= m) {
++		uint64_t denom = m + target;
++		uint64_t q = total / denom;
++		uint64_t r = total % denom;
++		uint64_t new_blocked = q * target + (r * target + denom - 1u) / denom;
++		if (new_blocked > total) {
++			new_blocked = total;
++		}
++		*cpu_blocked = new_blocked;
++		*cpu_used = total - new_blocked;
+ 	} else {
+-		uint64_t adjust_factor = (cpu_blocked * pending_intervals) / sched_clutch_bucket_group_interactive_pri;
+-		cpu_used_adjusted = (adjust_factor > cpu_used) ? 0 : (cpu_used - adjust_factor);
++		uint64_t rem = max_score - target;
++		uint64_t denom = m + rem;
++		uint64_t q = total / denom;
++		uint64_t r = total % denom;
++		uint64_t new_used = q * rem + (r * rem) / denom;
++		*cpu_used = new_used;
++		*cpu_blocked = total - new_used;
+ 	}
+-	return cpu_used_adjusted;
+ }
+ 
+ /*
+@@ -2003,6 +2108,8 @@ sched_clutch_bucket_group_cpu_adjust(
+ {
+ 	sched_clutch_bucket_cpu_data_t old_cpu_data = {};
+ 	sched_clutch_bucket_cpu_data_t new_cpu_data = {};
++	uint8_t old_score = (uint8_t)os_atomic_load(&clutch_bucket_group->scbg_interactivity_data.scct_count, relaxed);
++	uint64_t min_window = sched_clutch_bucket_group_adjust_threshold / SCHED_CLUTCH_BUCKET_GROUP_ADJUST_RATIO;
+ 	os_atomic_rmw_loop(&clutch_bucket_group->scbg_cpu_data.scbcd_cpu_data_packed, old_cpu_data.scbcd_cpu_data_packed, new_cpu_data.scbcd_cpu_data_packed, relaxed, {
+ 		clutch_cpu_data_t cpu_used = old_cpu_data.cpu_data.scbcd_cpu_used;
+ 		clutch_cpu_data_t cpu_blocked = old_cpu_data.cpu_data.scbcd_cpu_blocked;
+@@ -2017,7 +2124,8 @@ sched_clutch_bucket_group_cpu_adjust(
+ 		        cpu_blocked = cpu_blocked / SCHED_CLUTCH_BUCKET_GROUP_ADJUST_RATIO;
+ 		}
+ 		/* Use the shift passed in to ageout the CPU usage */
+-		cpu_used = (clutch_cpu_data_t)sched_clutch_bucket_group_cpu_pending_adjust(cpu_used, cpu_blocked, pending_intervals);
++		sched_clutch_bucket_group_cpu_pending_adjust_pair(&cpu_used, &cpu_blocked, pending_intervals,
++		    sched_clutch_bucket_group_interactive_pri, old_score, min_window);
+ 		new_cpu_data.cpu_data.scbcd_cpu_used = cpu_used;
+ 		new_cpu_data.cpu_data.scbcd_cpu_blocked = cpu_blocked;
+ 	});
+@@ -2508,7 +2616,8 @@ sched_clutch_bucket_group_thr_count_inc(
+ static void
+ sched_clutch_bucket_group_thr_count_dec(
+ 	sched_clutch_bucket_group_t clutch_bucket_group,
+-	uint64_t timestamp)
++	uint64_t timestamp,
++	bool advance_pending_ts)
+ {
+ 	sched_clutch_counter_time_t old_pending_data;
+ 	sched_clutch_counter_time_t new_pending_data;
+@@ -2516,8 +2625,10 @@ sched_clutch_bucket_group_thr_count_dec(
+ 		new_pending_data.scct_count = old_pending_data.scct_count - 1;
+ 		if (new_pending_data.scct_count == 0) {
+ 		        new_pending_data.scct_timestamp = SCHED_CLUTCH_BUCKET_GROUP_PENDING_INVALID;
+-		} else {
++		} else if (advance_pending_ts) {
+ 		        new_pending_data.scct_timestamp = timestamp;
++		} else {
++		        new_pending_data.scct_timestamp = old_pending_data.scct_timestamp;
+ 		}
+ 	});
+ }
+@@ -2549,12 +2660,16 @@ sched_clutch_bucket_group_pending_ageout(
+ 		 * this clutch bucket group's interactivity score, at least when the entire root
+ 		 * bucket is getting a large enough share of CPU.
+ 		 */
+-		uint64_t interactivity_delta = sched_clutch_bucket_group_pending_delta[clutch_bucket_group->scbg_bucket] + (bucket_load * sched_clutch_thread_quantum[clutch_bucket_group->scbg_bucket]);
+-		if (pending_delta < interactivity_delta) {
++		uint64_t interactivity_delta = sched_clutch_bounded_interactivity_delta(
++		    sched_clutch_bucket_group_pending_delta[clutch_bucket_group->scbg_bucket],
++		    sched_clutch_thread_quantum[clutch_bucket_group->scbg_bucket],
++		    bucket_load, (int)processor_avail_count);
++		if (interactivity_delta == 0 || pending_delta < interactivity_delta) {
+ 		        os_atomic_rmw_loop_give_up();
+ 		}
+-		cpu_usage_shift = (pending_delta / interactivity_delta);
+-		new_pending_data.scct_timestamp = old_pending_ts + (cpu_usage_shift * interactivity_delta);
++		uint64_t shifts = pending_delta / interactivity_delta;
++		cpu_usage_shift = sched_clutch_pending_intervals_clamped(pending_delta, interactivity_delta);
++		new_pending_data.scct_timestamp = old_pending_ts + (shifts * interactivity_delta);
+ 		new_pending_data.scct_count = old_pending_data.scct_count;
+ 	});
+ 	return cpu_usage_shift;
+@@ -2603,13 +2718,14 @@ sched_clutch_bucket_group_thr_count_inc(
+ static void
+ sched_clutch_bucket_group_thr_count_dec(
+ 	sched_clutch_bucket_group_t clutch_bucket_group,
+-	uint64_t timestamp)
++	uint64_t timestamp,
++	bool advance_pending_ts)
+ {
+ 	sched_clutch_hierarchy_locked_assert(&sched_boot_pset->pset_clutch_root);
+ 	clutch_bucket_group->scbg_pending_data.scct_count--;
+ 	if (clutch_bucket_group->scbg_pending_data.scct_count == 0) {
+ 		clutch_bucket_group->scbg_pending_data.scct_timestamp = SCHED_CLUTCH_BUCKET_GROUP_PENDING_INVALID;
+-	} else {
++	} else if (advance_pending_ts) {
+ 		clutch_bucket_group->scbg_pending_data.scct_timestamp = timestamp;
+ 	}
+ }
+@@ -2634,12 +2750,16 @@ sched_clutch_bucket_group_pending_ageout(
+ 	 * this clutch bucket group's interactivity score, at least when the entire root
+ 	 * bucket is getting a large enough share of CPU.
+ 	 */
+-	uint64_t interactivity_delta = sched_clutch_bucket_group_pending_delta[clutch_bucket_group->scbg_bucket] + (bucket_load * sched_clutch_thread_quantum[clutch_bucket_group->scbg_bucket]);
+-	if (pending_delta < interactivity_delta) {
++	uint64_t interactivity_delta = sched_clutch_bounded_interactivity_delta(
++	    sched_clutch_bucket_group_pending_delta[clutch_bucket_group->scbg_bucket],
++	    sched_clutch_thread_quantum[clutch_bucket_group->scbg_bucket],
++	    bucket_load, (int)processor_avail_count);
++	if (interactivity_delta == 0 || pending_delta < interactivity_delta) {
+ 		return 0;
+ 	}
+-	uint8_t cpu_usage_shift = (pending_delta / interactivity_delta);
+-	clutch_bucket_group->scbg_pending_data.scct_timestamp = old_pending_ts + (cpu_usage_shift * interactivity_delta);
++	uint64_t shifts = pending_delta / interactivity_delta;
++	uint8_t cpu_usage_shift = sched_clutch_pending_intervals_clamped(pending_delta, interactivity_delta);
++	clutch_bucket_group->scbg_pending_data.scct_timestamp = old_pending_ts + (shifts * interactivity_delta);
+ 	return cpu_usage_shift;
+ }
+ 
+@@ -2663,6 +2783,10 @@ sched_clutch_bucket_group_interactivity_score_calculate(
+ 	/* Adjust CPU stats based on the calculated shift and to make sure only recent behavior is used */
+ 	sched_clutch_bucket_group_cpu_adjust(clutch_bucket_group, pending_intervals);
+ 	uint8_t interactivity_score = sched_clutch_interactivity_from_cpu_data(clutch_bucket_group);
++	struct thread_group *tg = clutch_bucket_group->scbg_clutch != NULL ? clutch_bucket_group->scbg_clutch->sc_tg : NULL;
++	uint32_t tg_flags = tg != NULL ? thread_group_get_flags(tg) : 0;
++	interactivity_score = sched_clutch_ui_critical_interactivity_floor(
++	    tg_flags, clutch_bucket_group->scbg_bucket, interactivity_score);
+ 	/* Write back any interactivity score update */
+ #if CONFIG_SCHED_EDGE
+ 	sched_clutch_counter_time_t old_interactivity_data;
+@@ -2677,14 +2801,16 @@ sched_clutch_bucket_group_interactivity_score_calculate(
+ 		        new_interactivity_data.scct_count = interactivity_score;
+ 		}
+ 	});
+-	return (uint8_t)new_interactivity_data.scct_count;
++	return sched_clutch_ui_critical_interactivity_floor(
++	    tg_flags, clutch_bucket_group->scbg_bucket, (uint8_t)new_interactivity_data.scct_count);
+ #else /* !CONFIG_SCHED_EDGE */
+ 	sched_clutch_hierarchy_locked_assert(&sched_boot_pset->pset_clutch_root);
+ 	if (timestamp > clutch_bucket_group->scbg_interactivity_data.scct_timestamp) {
+ 		clutch_bucket_group->scbg_interactivity_data.scct_count = interactivity_score;
+ 		clutch_bucket_group->scbg_interactivity_data.scct_timestamp = timestamp;
+ 	}
+-	return (uint8_t)clutch_bucket_group->scbg_interactivity_data.scct_count;
++	return sched_clutch_ui_critical_interactivity_floor(
++	    tg_flags, clutch_bucket_group->scbg_bucket, (uint8_t)clutch_bucket_group->scbg_interactivity_data.scct_count);
+ #endif /* !CONFIG_SCHED_EDGE */
+ }
+ 
+@@ -2862,6 +2988,17 @@ sched_clutch_thread_remove(
+ 	thread_t thread,
+ 	uint64_t current_timestamp,
+ 	sched_clutch_bucket_options_t options)
++{
++	sched_clutch_thread_remove_internal(root_clutch, thread, current_timestamp, options, true);
++}
++
++static void
++sched_clutch_thread_remove_internal(
++	sched_clutch_root_t root_clutch,
++	thread_t thread,
++	uint64_t current_timestamp,
++	sched_clutch_bucket_options_t options,
++	bool dispatched)
+ {
+ 	sched_clutch_hierarchy_locked_assert(root_clutch);
+ #if CONFIG_SCHED_EDGE
+@@ -2897,7 +3034,7 @@ sched_clutch_thread_remove(
+ 
+ 	/* Update counts at various levels of the hierarchy */
+ 	os_atomic_dec(&clutch->sc_thr_count, relaxed);
+-	sched_clutch_bucket_group_thr_count_dec(clutch_bucket->scb_group, current_timestamp);
++	sched_clutch_bucket_group_thr_count_dec(clutch_bucket->scb_group, current_timestamp, dispatched);
+ 	sched_clutch_thr_count_dec(&root_clutch->scr_thr_count);
+ 	sched_clutch_thr_count_dec(&clutch_bucket->scb_thr_count);
+ 
+@@ -3543,7 +3680,7 @@ sched_clutch_processor_queue_remove(
+ 		 */
+ 		if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
+ 			sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
+-			sched_clutch_thread_remove(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
++			sched_clutch_thread_remove_internal(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE, false);
+ 		} else {
+ 			run_queue_t rq = sched_clutch_thread_bound_runq(processor, thread);
+ 			run_queue_remove(rq, thread);
+@@ -6100,7 +6237,7 @@ sched_edge_clutch_bucket_threads_drain(sched_clutch_bucket_t clutch_bucket, sche
+ 	thread_t thread = THREAD_NULL;
+ 	uint64_t current_timestamp = mach_approximate_time();
+ 	qe_foreach_element_safe(thread, &clutch_bucket->scb_thread_timeshare_queue, th_clutch_timeshare_link) {
+-		sched_clutch_thread_remove(root_clutch, thread, current_timestamp, SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
++		sched_clutch_thread_remove_internal(root_clutch, thread, current_timestamp, SCHED_CLUTCH_BUCKET_OPTIONS_NONE, false);
+ 		pulled_thread_queue_enqueue(threadq, thread);
+ 	}
+ }
+diff --git a/osfmk/kern/thread_group.c b/osfmk/kern/thread_group.c
+index 5ff055f..c6b09a7 100644
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -337,10 +337,37 @@ thread_group_set_name(__unused struct thread_group *tg, __unused const char *nam
+ 		    *(uint32_t*)(void*)&tg->tg_name[sizeof(uint32_t) * 2]
+ 		    );
+ #endif /* defined(__LP64__) */
++		if (strcmp(name, "WindowServer") == 0 || strcmp(name, "com.apple.WindowServer") == 0 ||
++		    strcmp(name, "backboardd") == 0 || strcmp(name, "com.apple.backboardd") == 0 ||
++		    strcmp(name, "SpringBoard") == 0 || strcmp(name, "com.apple.SpringBoard") == 0) {
++			thread_group_mark_ui_critical(tg);
++		}
+ 	}
+ 	thread_group_release(tg);
+ }
+ 
++void
++thread_group_mark_ui_critical(struct thread_group *tg)
++{
++	if (tg == NULL || tg == tg_system) {
++		return;
++	}
++	thread_group_flags_update_lock();
++	uint32_t add = THREAD_GROUP_FLAGS_STRICT_TIMERS;
++	if ((tg->tg_flags & THREAD_GROUP_EXCLUSIVE_FLAGS_MASK) == THREAD_GROUP_FLAGS_DEFAULT) {
++		add |= THREAD_GROUP_FLAGS_CRITICAL;
++	}
++	if ((tg->tg_flags & add) != add) {
++		__kdebug_only uint64_t old_flags = tg->tg_flags;
++		tg->tg_flags |= add;
++		assert(thread_group_valid_flags(tg->tg_flags));
++		machine_thread_group_flags_update(tg, tg->tg_flags);
++		KDBG(MACHDBG_CODE(DBG_MACH_THREAD_GROUP, MACH_THREAD_GROUP_FLAGS),
++		    tg->tg_id, tg->tg_flags, old_flags);
++	}
++	thread_group_flags_update_unlock();
++}
++
+ void
+ thread_group_set_flags(struct thread_group *tg, uint32_t flags)
+ {
+diff --git a/osfmk/kern/thread_group.h b/osfmk/kern/thread_group.h
+index 803ba82..f11863b 100644
+--- a/osfmk/kern/thread_group.h
++++ b/osfmk/kern/thread_group.h
+@@ -123,6 +123,7 @@ void            thread_group_resync(boolean_t create);
+ struct thread_group *thread_group_create_and_retain(uint32_t flags);
+ void            thread_group_init_thread(thread_t t, task_t task);
+ void            thread_group_set_name(struct thread_group *tg, const char *name);
++void            thread_group_mark_ui_critical(struct thread_group *tg);
+ void            thread_group_flags_update_lock(void);
+ void            thread_group_flags_update_unlock(void);
+ void            thread_group_set_flags(struct thread_group *tg, uint32_t flags);
+diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
+index 07b7747..9e2df6c 100644
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -1210,7 +1210,20 @@ kern_work_interval_create(thread_t thread,
+ 		snprintf(name, sizeof(name), "WI%lld (pid %d)", work_interval_id,
+ 		    work_interval->wi_creator_pid);
+ 
+-		tg = thread_group_create_and_retain(THREAD_GROUP_FLAGS_DEFAULT);
++		uint32_t default_tg_flags = THREAD_GROUP_FLAGS_DEFAULT;
++		const uint32_t wi_type = create_flags & WORK_INTERVAL_TYPE_MASK;
++		if (wi_type == WORK_INTERVAL_TYPE_CA_RENDER_SERVER ||
++		    wi_type == WORK_INTERVAL_TYPE_FRAME_COMPOSITOR) {
++			default_tg_flags = THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS;
++		} else {
++			struct thread_group *home_group = thread_group_get_home_group(thread);
++			if (home_group != NULL) {
++				default_tg_flags = thread_group_get_flags(home_group) &
++				    (THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS);
++			}
++		}
++
++		tg = thread_group_create_and_retain(default_tg_flags);
+ 
+ 		thread_group_set_name(tg, name);
+ 
+@@ -1433,7 +1446,16 @@ kern_work_interval_set_workload_id(mach_port_name_t port_name,
+ 		 */
+ #if CONFIG_THREAD_GROUPS
+ 		if (!wc_avail) {
+-			tg_flags = THREAD_GROUP_FLAGS_DEFAULT;
++			const uint32_t wi_type = work_interval->wi_create_flags & WORK_INTERVAL_TYPE_MASK;
++			if (wi_type == WORK_INTERVAL_TYPE_CA_RENDER_SERVER ||
++			    wi_type == WORK_INTERVAL_TYPE_FRAME_COMPOSITOR) {
++				tg_flags = THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS;
++			} else {
++				struct thread_group *home_group = thread_group_get_home_group(current_thread());
++				tg_flags = home_group != NULL ? (thread_group_get_flags(home_group) &
++				    (THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS))
++				    : THREAD_GROUP_FLAGS_DEFAULT;
++			}
+ 		} else {
+ 			struct thread_group *home_group =
+ 			    thread_group_get_home_group(current_thread());

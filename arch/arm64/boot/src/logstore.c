@@ -84,7 +84,19 @@ compose_logs(const char *klog, uint64_t klog_len)
 		 * compose_logs(NULL) would find no room for the kernel's part and leave it out for good)
 		 */
 		if (klog_len > sizeof(out_buf) - n - (KERNEL_PART_ROOM)) {
-			klog_len = sizeof(out_buf) - n - (KERNEL_PART_ROOM);
+			/* Keep the tail of a long kernel log: the head of the run is in the previous
+			 * log, and the end is what says how this one finished. Start at a line. */
+			uint64_t keep = sizeof(out_buf) - n - (KERNEL_PART_ROOM);
+			const char *tail = klog + klog_len - keep;
+
+			while (tail < klog + klog_len && *tail != '\n') {
+				tail++;
+			}
+			if (tail < klog + klog_len) {
+				tail++;
+			}
+			klog_len -= (uint64_t)(tail - klog);
+			klog = tail;
 		}
 		kernel_part_at = n;
 		memcpy(out_buf + n, sep, sizeof(sep) - 1);
@@ -110,13 +122,22 @@ static void hc_take_back(const char *when);
  */
 static void (*log_keep_hook)(const char *text, uint64_t len);
 
+static efi_block_io *fallback_log_partition(uint64_t *lba);
+static int log_store_to_darwin(const char *text, uint64_t len);
+
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
 	efi_block_io *bio = find_log_partition();
-
+	uint64_t lba0 = 0;
 
 	compose_logs(klog, klog_len);
+	if (bio == NULL) {
+		if (log_store_to_darwin(out_buf, staged_len)) {
+			return;
+		}
+		bio = fallback_log_partition(&lba0);
+	}
 	if (bio == NULL) {
 		if (log_keep_hook != NULL) {
 			log_keep_hook(out_buf, staged_len);
@@ -140,9 +161,11 @@ write_logs(const char *klog, uint64_t klog_len)
 	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
 	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
-	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs) {
-		print("log: NOT WRITTEN to logdump: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
-		    bio->media->last_block + 1, bs);
+	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs ||
+	    lba0 > bio->media->last_block + 1 || len / bs > bio->media->last_block + 1 - lba0) {
+		print("log: NOT WRITTEN to %s: %d bytes, the partition has %d blocks of %d, at block %llu\n",
+		    lba0 != 0 ? "darwin" : "logdump", staged_len + 1, bio->media->last_block + 1, bs,
+		    (unsigned long long)lba0);
 		compose_logs(klog, klog_len);
 		return;
 	}
@@ -150,12 +173,13 @@ write_logs(const char *klog, uint64_t klog_len)
 	if (!hc_list_is_uefis()) {
 		if (hc_log_skips++ < 2) {
 			hc_print_state("log not written");
-			print("log: NOT WRITTEN to logdump: UEFI's transfer list is not the one in the controller\n");
+			print("log: NOT WRITTEN to %s: UEFI's transfer list is not the one in the controller\n",
+			    lba0 != 0 ? "darwin" : "logdump");
 		}
 		compose_logs(klog, klog_len);
 		return;
 	}
-	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
+	ws = bio->write_blocks(bio, bio->media->media_id, lba0, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
 		/*
@@ -171,11 +195,12 @@ write_logs(const char *klog, uint64_t klog_len)
 		 * the copy the host fetches over USB, not into the partition, which already has the rest.
 		 */
 		if (len <= sizeof(block_buffer)) {
-			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
+			rs = bio->read_blocks(bio, bio->media->media_id, lba0, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}
-	print("log: %d bytes written to logdump (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
+	print("log: %d bytes written to %s at block %llu (%x), flushed (%x), read back %s (%x)\n", len,
+	    lba0 != 0 ? "darwin" : "logdump", (unsigned long long)lba0, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
 }

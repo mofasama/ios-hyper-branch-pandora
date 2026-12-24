@@ -60,7 +60,7 @@ static unsigned changed_under;          /* files that were another by the time t
 #define BLOCK           4096
 #define BUFFER          (4u << 20)              /* the loader's own buffer: one request a write */
 #define STORE_AT        8589934592LL            /* darwin's block 2097152: past the cryptexes, with room to spare */
-#define SLOT_BYTES      0x80000000LL            /* 2 GiB a slot, two slots */
+#define SLOT_BYTES      0x100000000LL           /* 4 GiB a slot (2026-12-19: /private/var grew to 2.13 GB, 2 GiB slot overflowed); darwin partition is 64 GiB, 8-16 GiB used */
 #define SLOTS           2
 #define DEVICE          "/dev/rufs_darwin"
 #define STATE_AT        8566865920LL            /* darwin's block 2091520: the boot state (common/flash/bundlefmt.py) */

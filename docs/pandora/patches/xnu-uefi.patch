@@ -1,7 +1,3 @@
-diff --git a/arch/arm64/boot/dts/pandora/._board.dts b/arch/arm64/boot/dts/pandora/._board.dts
-new file mode 100644
-index 0000000..527d9ef
-Binary files /dev/null and b/arch/arm64/boot/dts/pandora/._board.dts differ
 diff --git a/arch/arm64/boot/dts/pandora/board.dts b/arch/arm64/boot/dts/pandora/board.dts
 new file mode 100644
 index 0000000..e6a28af
@@ -328,6 +324,19 @@ index b2b4ed9..5bd9ad7 100644
  		n -= n % bs;
  		if (EFI_ERROR(meta->read_blocks(meta, meta->media->media_id, at / bs, n, ufs_buffer))) {
  			print("dsu: metadata read failed at %x\n", at);
+diff --git a/arch/arm64/boot/src/logstore.c b/arch/arm64/boot/src/logstore.c
+index af96ac1..8b25a99 100644
+--- a/arch/arm64/boot/src/logstore.c
++++ b/arch/arm64/boot/src/logstore.c
+@@ -42,7 +42,7 @@ find_log_partition(void)
+  * last run. It is what gets written to the log partition and what the host
+  * fetches over USB (fastboot get_staged).
+  */
+-static char out_buf[2 * 1024 * 1024];
++static char out_buf[8 * 1024 * 1024];
+ /* the storage's reads for the kernel land here (block_poll); also where the log is read back */
+ #define BLOCK_BUFFER_SIZE  (4u << 20)
+ static uint8_t block_buffer[BLOCK_BUFFER_SIZE] __attribute__((aligned(0x2000)));
 diff --git a/arch/arm64/boot/src/platform.h b/arch/arm64/boot/src/platform.h
 index 2ac9fdd..c1a663c 100644
 --- a/arch/arm64/boot/src/platform.h
@@ -363,7 +372,7 @@ index 2ac9fdd..c1a663c 100644
 +	return -1;
 +}
 diff --git a/arch/arm64/boot/src/run.c b/arch/arm64/boot/src/run.c
-index a55f665..281e7d3 100644
+index a55f665..1a2458f 100644
 --- a/arch/arm64/boot/src/run.c
 +++ b/arch/arm64/boot/src/run.c
 @@ -114,8 +114,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
@@ -406,15 +415,19 @@ index a55f665..281e7d3 100644
  
  	/* "bootcpu=N" among the kernel's arguments: run it on core N (see run_on_other_cpu) */
  	uint64_t this_mpidr = READ_SYSREG(MPIDR_EL1) & 0xFFFFFF, kernel_mpidr = this_mpidr;
-@@ -245,6 +253,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -243,8 +251,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	int torch_requested = 0;
+ 	/* "cam=5" there too: the phone's wide camera is Darwin's (bsd/dev/board/camera.c) */
  	int camera_requested = 0;
++	/* "no_haptics=1": the device tree has no /product/haptics node (see below) */
++	int no_haptics = 0;
  	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
  	gamut_p3 = 0;
 +	island_subtype = 0;    /* (2026-12-19) island= parses below */
  	/* a run that does not ask for writes does not get them, whatever an earlier run of this
  	 * loader asked for (the loader stays resident across runs) */
  	block_write_requested = 0;
-@@ -255,7 +264,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -255,14 +266,24 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
  	hc_requested = 0;
  	for (const char *c = pi.cmdline; *c; c++) {
  		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
@@ -423,9 +436,10 @@ index a55f665..281e7d3 100644
  		}
  		more_cores |= (starts_with(c, "cpus=") || starts_with(c, "cpumask=")) && (c == pi.cmdline || c[-1] == ' ');
  		battery_requested |= starts_with(c, "battery=1") && (c == pi.cmdline || c[-1] == ' ') &&
-@@ -263,6 +272,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		    (c[9] == 0 || c[9] == ' ');
  		torch_requested |= starts_with(c, "torch=") && (c == pi.cmdline || c[-1] == ' ') && c[6] >= '1' && c[6] <= '9';
  		camera_requested |= starts_with(c, "cam=5") && (c == pi.cmdline || c[-1] == ' ') && (c[5] == 0 || c[5] == ' ');
++		no_haptics |= starts_with(c, "no_haptics=1") && (c == pi.cmdline || c[-1] == ' ') && (c[12] == 0 || c[12] == ' ');
  		gamut_p3 |= starts_with(c, "gamut=p3") && (c == pi.cmdline || c[-1] == ' ');
 +		if (starts_with(c, "island=") && (c == pi.cmdline || c[-1] == ' ')) {
 +			/* (2026-12-19, from the HakiOS loader) 2868: the iPhone 18 Pro Max's identity (phone_screen() etc) */
@@ -439,7 +453,7 @@ index a55f665..281e7d3 100644
  		if (starts_with(c, "ufs=") && (c == pi.cmdline || c[-1] == ' ') && c[4] >= '1' && c[4] <= '2' &&
  		    (c[5] == 0 || c[5] == ' ')) {
  			ufs_requested = c[4] - '0';
-@@ -291,9 +309,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -291,9 +312,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
  	if (ufs_requested == 1) {
  		ufs_survey();           /* (ufs=1 only: with the block service its 30 KB would fill the log before the run) */
  	}
@@ -452,7 +466,7 @@ index a55f665..281e7d3 100644
  	if (checkpoint == CHECKPOINT_SELFTEST) {
  		kernel_mpidr = this_mpidr;
  	}
-@@ -536,9 +557,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -536,9 +560,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
  	/* what iBoot takes from the factory configuration of a real phone; fixed size fields */
  	dt_prop_padded(&w, "serial-number", unit.serial, 32);
  	dt_prop_padded(&w, "mlb-serial-number", unit.mlb, 32);
@@ -465,7 +479,7 @@ index a55f665..281e7d3 100644
  	dt_prop_u32(&w, "#address-cells", 2);
  	dt_prop_u32(&w, "#size-cells", 2);
  
-@@ -551,9 +572,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -551,9 +575,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
  	 * The iPhone's screen (identity.h, from its /product): what MobileGestalt answers "main screen scale" from,
  	 * and the size the kernel's display reports (MiniIOMobileFramebuffer), whatever the panel really is
  	 */
@@ -482,7 +496,22 @@ index a55f665..281e7d3 100644
  		dt_prop(&w, "display-size", size, sizeof(size));
  	}
  	dt_prop_u32(&w, "display-rotation", 0);
-@@ -729,13 +756,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -680,9 +710,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	 * hands them to the kernel's motor driver); without it Darwin looks for an IOKit vibration motor
+ 	 * that the iPhone X does not have, and nothing vibrates.
+ 	 */
+-	dt_begin(&w, "haptics");
+-	dt_identity(&w, id.haptics.props, id.haptics.count, id.haptics.data);
+-	dt_end(&w);
++	if (!no_haptics) {
++		dt_begin(&w, "haptics");
++		dt_identity(&w, id.haptics.props, id.haptics.count, id.haptics.data);
++		dt_end(&w);
++	}
+ 	/*
+ 	 * and of its camera what is here: with torch=N the flash (MobileGestalt's camera-flash; without
+ 	 * it Control Center has no flashlight); with cam=5 the node itself, for a camera there is (with it
+@@ -729,13 +761,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
  	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
  	 */
  	uint64_t cpu_mpidr[8] = { kernel_mpidr };
@@ -498,7 +527,7 @@ index a55f665..281e7d3 100644
  				int64_t state;
  
  				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
-@@ -773,11 +800,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+@@ -773,11 +805,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
  		dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
  		/* the kernel's Edge scheduler places threads by the cluster type: E for the slower cores, P for the rest
  		 * (XNU's ml_parse_cpu_topology reads it as a number, 'E' or 'P') */
@@ -1167,7 +1196,7 @@ index 0000000..e58b39e
 +PRODUCT_DEFAULT_DEFCONFIG := qcom_generic
 diff --git a/device/xiaomi/pandora/product.json b/device/xiaomi/pandora/product.json
 new file mode 100644
-index 0000000..c12ab34
+index 0000000..edff069
 --- /dev/null
 +++ b/device/xiaomi/pandora/product.json
 @@ -0,0 +1,37 @@
@@ -1195,7 +1224,7 @@ index 0000000..c12ab34
 +  },
 +  "bootargs": [
 +    "cpus=7", "bootcpu=7", "sb_delay=8", "console_screen=1", "console_scale=2",
-+    "launchd_unsecure_cache=1", "thermal=0", "identity=6f75218ed05406cb",
++    "launchd_unsecure_cache=1", "thermal=0",
 +    "root_apfs=ufs_darwin", "ufs=2", "ufs_write=1", "untethered=1", "var_store=1", "autounlock=0",
 +    "touchscreen=1", "buttons=1", "syna_iovdd=1", "gpu=1", "metal=1", "metal_m2v=1", "island=2868",
 +    "vbat=1", "scmi_perf=2", "gpu8_speed=9", "gpu8_gmu=5", "cell=1", "soc_ipa_fw=ipa_fws",

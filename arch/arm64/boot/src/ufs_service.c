@@ -15,6 +15,8 @@ block_gpt_crc32(const uint8_t *p, uint64_t n)
 	return ~crc;
 }
 
+static int block_gpt_fallback_parts;
+
 static uint64_t
 block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 {
@@ -72,6 +74,15 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 		p->attributes = *(const uint64_t *)(entry + 48);
 		memcpy(p->name, entry + 56, sizeof(p->name));
 		if (p->start_lba > p->end_lba || p->end_lba > bio->media->last_block) continue;
+		int already = 0;
+		for (uint64_t k = 0; k < block_shared.parts; k++) {
+			if (block_shared.part[k].start_lba == p->start_lba &&
+			    block_shared.part[k].blocks == p->end_lba - p->start_lba + 1) {
+				already = 1;
+				break;
+			}
+		}
+		if (already) continue;
 		struct loader_block_part *bp = &block_shared.part[block_shared.parts];
 		ufs_name(p, bp->name, sizeof(bp->name));
 		bp->block_size = (uint32_t)bs;
@@ -80,11 +91,17 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 		bp->unit = (uint16_t)unit;
 		bp->lun = lun;
 		bp->flags = BLOCK_PART_RAW_GPT;
+		if (block_write_requested && block_is_darwin(p, bio, bp)) {
+			block_write_part = (int)block_shared.parts;
+		}
 		block_bios[block_shared.parts++] = bio;
 		block_keep_last();
 		parts++;
 	}
 	print("ufs: GPT fallback: %d partitions from raw Block I/O\n", parts);
+	if (parts > 0) {
+		block_gpt_fallback_parts = (int)parts;
+	}
 	return parts;
 }
 
@@ -181,6 +198,11 @@ block_start(void)
 		    bp->name[3] == 'w' && bp->name[4] == 'i' && bp->name[5] == 'n' && bp->name[6] == 0) {
 			block_io2_probe(handles[i], bio);
 		}
+	}
+	/* The EFI partition handles cannot be the whole list: firmware may limit their count or skip
+	 * partition types.  Read the raw GPT too and add what is missing (in particular darwin). */
+	for (uint64_t u = 0; u < nunits && block_shared.parts + nunits < BLOCK_MAX_PARTS; u++) {
+		block_gpt_fallback(units[u].bio, u, units[u].lun);
 	}
 	partitions_done:
 	for (uint64_t u = 0; u < nunits; u++) {
@@ -420,7 +442,7 @@ block_poll(void)
 				flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
 			}
 		} else if (op == BLOCK_OP_WRITE) {
-			if ((block_part_kept[part].flags & BLOCK_PART_RAW_GPT) || block_write_part < 0 ||
+			if (block_write_part < 0 ||
 			    part != (uint32_t)block_write_part || lba < BLOCK_WRITE_FIRST) {
 				/* not darwin, or not past what the build writes from the computer: never */
 				if (block_writes_refused++ < 8) {
@@ -436,11 +458,15 @@ block_poll(void)
 				 * which the kernel does not need: it has the data.
 				 */
 				uint32_t want;
+				uint64_t io_lba = lba;
 
+				if (block_part_kept[part].flags & BLOCK_PART_RAW_GPT) {
+					io_lba += block_part_kept[part].start_lba;
+				}
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
 				    (uint64_t)(uintptr_t)block_buffer + bytes);
 				want = ufs_crc32(block_buffer, bytes);
-				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+				s = bio->write_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer);
 				if (!EFI_ERROR(s)) {
 					/*
 					 * (out of the device's own cache first, and its answer taken: a flush that failed and a read
@@ -449,7 +475,7 @@ block_poll(void)
 					s = bio->flush_blocks(bio);
 				}
 				if (!EFI_ERROR(s)) {
-					s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+					s = bio->read_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer);
 					flush_dcache((uint64_t)(uintptr_t)block_buffer,
 					    (uint64_t)(uintptr_t)block_buffer + bytes);
 					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {

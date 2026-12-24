@@ -1474,6 +1474,11 @@ input_thread(__unused void *arg)
 		} else if (waking & (1u << (t.finger & 31))) {
 			if (t.type == HAKIOS_TOUCH_UP) {
 				waking &= ~(1u << (t.finger & 31));
+			} else if (t.type == HAKIOS_TOUCH_DOWN && (touch_mode & 0xff) == 0x1) {
+				/* the wake gesture's UP was lost: a new DOWN with the screen reporting touches must count */
+				waking &= ~(1u << (t.finger & 31));
+				say("hakios: input: waking of finger %u cleared by a new DOWN in touch mode\n", t.finger);
+				send_touch(screen, &t);
 			}
 		} else {
 			send_touch(screen, &t);

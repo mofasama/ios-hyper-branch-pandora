@@ -768,7 +768,7 @@ EOF
 # Center's button works; torch_test stays in /hakios/bin for a test by hand)
 fi
 # (first: /private/var saved as the run ends, with boot-arg var_store=1; without it var_store ends at once)
-{ echo "/hakios/bin/var_store watch &"; echo "/hakios/bin/mg_extra -w 300 island-boot &"; echo "/hakios/bin/net_test cell &"; echo "/hakios/bin/net_test name &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
+{ echo "/hakios/bin/mg_extra -w 300 island-boot &"; echo "/hakios/bin/net_test cell &"; echo "/hakios/bin/net_test name &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 { echo "/hakios/bin/icloud_label &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 # (r9) Settings' renames while lockdownd answers nobody (net_test.m namewatch, components/name/inject_name_settings.c)
 { echo "/hakios/bin/net_test namewatch &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs

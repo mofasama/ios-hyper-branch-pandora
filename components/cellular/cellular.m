@@ -1801,6 +1801,45 @@ try_hooks(void)
 		if (cls != Nil) {
 			done_caps = YES;
 			hook_caps(cls);
+			/* (diag 2026-12-17) list the methods: which one does iOS 27.0 call? */
+			static BOOL done_methods;
+			if (!done_methods) {
+				done_methods = YES;
+				unsigned int n = 0, i;
+				Method *mm = class_copyMethodList(cls, &n);
+				say("PSCapabilityManager methods: %u instance", n);
+				for (i = 0; i < n; i++)
+					say("  -%s %s", sel_getName(method_getName(mm[i])), method_getTypeEncoding(mm[i]) ?: "?");
+				free(mm);
+				Class meta = object_getClass((id)cls);
+				mm = class_copyMethodList(meta, &n);
+				say("PSCapabilityManager methods: %u class", n);
+				for (i = 0; i < n; i++)
+					say("  +%s %s", sel_getName(method_getName(mm[i])), method_getTypeEncoding(mm[i]) ?: "?");
+				free(mm);
+			}
+		}
+	}
+	/* (diag 2026-12-17) what has the capability manager become on iOS 27.0 */
+	if (!done_caps) {
+		static BOOL done_capscan;
+		if (!done_capscan) {
+			done_capscan = YES;
+			int n = objc_getClassList(NULL, 0);
+			say("capability scan: %d classes, PSCapabilityManager %s", n,
+			    objc_getClass("PSCapabilityManager") != Nil ? "present" : "nil");
+			if (n > 0) {
+				Class *list = malloc(sizeof(Class) * (size_t)n);
+				if (list != NULL) {
+					int got = objc_getClassList(list, n);
+					for (int i = 0; i < got; i++) {
+						const char *nm = class_getName(list[i]);
+						if (strstr(nm, "Cap") != NULL || strstr(nm, "capab") != NULL)
+							say("capability class: %s", nm);
+					}
+					free(list);
+				}
+			}
 		}
 	}
 	hook_about_caches();
@@ -2031,6 +2070,16 @@ cc27_toggle(id self, const char *how)
 static id cc27_last_weak;
 static void cc27_remember(id vc) { objc_storeWeak(&cc27_last_weak, vc); }
 
+/* no SIM in any slot, or the modem crashed (drivers/board/mpss.c) */
+static bool
+no_service(void)
+{
+	int v = 0;
+	size_t n = sizeof(v);
+
+	return sysctlbyname("kern.hakios.cellular_no_service", &v, &n, NULL, 0) == 0 && v != 0;
+}
+
 typedef id (*cell_entry_fn)(Class, SEL, long long, id, id, id, BOOL, BOOL, BOOL, BOOL, BOOL, long long, BOOL, long long,
     long long, BOOL);
 static cell_entry_fn orig_cell_entry;
@@ -2043,6 +2092,13 @@ my_cell_entry(Class cls, SEL _cmd, long long type, id string, id crossfade, id b
 {
 	if (!data_switch_on()) {
 		type = 0;       /* (no network type while mobile data is off) */
+	}
+	if (status == 3) {
+		type = 0;       /* (2026-12-16, issue #7: searching, the bar said LTE -- there is no network to name) */
+		if (no_service()) {
+			status = 5;     /* without a SIM nothing is searched for: the bars stand still, empty */
+			display = 0;
+		}
 	}
 	return orig_cell_entry(cls, _cmd, type, string, crossfade, badge, wifi_calling, forwarding, sos_disabled, sos, bootstrap,
 	    status, low_data, raw, display, display_raw);
@@ -2387,6 +2443,27 @@ hakios_cellular_init(void)
 					hook_cell_entry();
 				}
 			});
+			/*
+			 * (2026-12-16) the SIM taken out or put in: sb_cellular.c publishes when bars, name or type change, and the
+			 * modem may have said "not registered" before the empty slot was seen
+			 */
+			static dispatch_source_t watch;
+
+			watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+			dispatch_source_set_timer(watch, dispatch_time(DISPATCH_TIME_NOW, 12 * (int64_t)NSEC_PER_SEC), 5 * NSEC_PER_SEC,
+			    NSEC_PER_SEC);
+			dispatch_source_set_event_handler(watch, ^{
+				static bool was;
+				bool now = no_service();
+
+				if (now != was) {
+					was = now;
+					@autoreleasepool {
+						statusbar_republish();
+					}
+				}
+			});
+			dispatch_resume(watch);
 		}
 		/* (2026-12-15) airplane mode as iOS kept it, to the kernel (a restart with it on stays in airplane mode) */
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{

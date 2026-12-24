@@ -7,6 +7,8 @@ struct payload_info {
 	uint32_t kernel_size;
 	const uint8_t *ramdisk;
 	uint32_t ramdisk_size;
+	const uint8_t *resident_image;   /* a second root image carried by the payload: the resident one, md0 */
+	uint32_t resident_image_size;
 	const char *cmdline;
 	uint64_t checkpoint;
 	uint64_t forced_base;
@@ -210,6 +212,9 @@ parse_payload(struct payload_info *pi, int verbose)
 		if (str_eq(name, "ramdisk")) {
 			pi->ramdisk = p + sizeof(*e);             /* becomes /dev/md0, the root device */
 			pi->ramdisk_size = e->size;
+		} else if (str_eq(name, "resident")) {
+			pi->resident_image = p + sizeof(*e);
+			pi->resident_image_size = e->size;
 		} else if (str_eq(name, "kernel")) {
 			pi->kernel = p + sizeof(*e);
 			pi->kernel_size = e->size;

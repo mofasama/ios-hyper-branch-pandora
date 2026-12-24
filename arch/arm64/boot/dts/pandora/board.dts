@@ -8,9 +8,11 @@
 	description = "Xiaomi 17 Pro (pandora)";
 	soc = "sm8850";
 
-	// Nothing yet: a feature is listed once its driver has been seen to work on this board
-	// (Documentation/porting.md goes through them in the order to try).
-	features = <>;
+	// (2026-12-17) First features for this board: the Synaptics S3910P touch driver was written for
+	// the sibling Xiaomi 17 Pro Max and hard-codes exactly this phone's SPI bus/GPIOs (see synaptics.c
+	// header: spi@1a80000, reset 66, avdd 117, int 158, touch_avdd_vreg).  buttons-pmic uses the
+	// buttons { } data below; the buttons boot argument enables them.
+	features = "buttons-pmic", "touch-s3910", "gpu-gen8", "cpufreq-scmi", "display-scan", "modem-sm8850", "wifi-peach", "bluetooth-wcn-uart";
 
 	backlight {
 		type = "dcs";
@@ -41,6 +43,31 @@
 	// the system image at its start, the kernel's data part from write-first on (ufs_write=1).
 	// The final GPT uses the fixed unique GUID below (DARWIN_UNIQUE); keep this and
 	// firmware/pandora/darwin.json in step with it.
+	bluetooth {
+		serial-engine = <0x01994000>;   // SE5 of QUPv3 wrapper 3 (qcom,qup_uart@1994000)
+		wrapper = <0x019c0000>;         // qcom,qupv3_3_geni_se@19c0000 (HW_VER at +4)
+		clocks = <0x233f0 0x233f4 0xa8630>;     // GCC halt: wrap3 m_ahb, s_ahb, SE5's CBCR
+		clock-source = <0xa8640>;       // SE5's CMD_RCGR (DFS off on the 16.5 port's boots)
+		vote-register = <0x52018>;      // the APCS vote register, shared with wrapper 4's (the touch controller's)
+		votes = <11 10 8 9 17>;         // core_2x, core, m_ahb, s_ahb, SE5
+		uart-pins = <24 25 26 27>;      // CTS RTS TX RX
+		uart-function = <1>;            // qup3_se5
+		uart-pulls = <1 0 3 3>;         // CTS down, RTS none, TX up, RX up (Android's "active", the 16.5 port's)
+		uart-egpio;                     // TLMM bit 12 on them, as the 16.5 port had (0x1005 0x1004 0x1007 0x1007)
+		enable-ppid = <0x98c>;          // BT_EN: GPIO5 of the PMH0104, slave 9, GPIOs from 0x8800
+		enable-bus = <1>;               // ... on SPMI bus 1 (soc.dtsi spmi { } cnfg-bus1)
+		wlan-en = <16>;                 // WLAN_EN high before BT_EN, as the 16.5 port (bt_wlan_en=1, its default)
+		sw-ctrl = <18>;                 // qcom,bt-sw-ctrl-gpio
+		// the chip's supplies in the 16.5 port's order and at its voltages (hakios.pcie.c supplies[] + the BT antenna's)
+		supplies = "L2G_E0", "L3G_E0", "L3K_E1", "S1J_E1", "S2J_E1", "S7F_E0", "S8F_E0", "L6K_E1";
+		supply-mv = <1800 1200 1200 892 892 1328 1876 1800>;
+		rf-clock = "rfclka1";           // the reference clock (16.5: "reference clock rfclka1 on (0x46000)")
+		firmware = "fw";                // firmware/popsicle/fw/ -> the small image's /fw (root26-darwin.sh BOARD=popsicle)
+		rampatch = "gngbtfw20.tlv";     // TLV patch, download mode 3
+		nvm = "gngbtnv20.p3e";          // gngbtnv20.b3e as the 16.5 port sent it: in-band sleep off, 115200 baud, deep
+		                                // sleep off, the calibration files' tags after it (make-nvm.py; 19611 bytes)
+	};
+
 	storage {
 		type-guid = "7c3457ef-0000-11aa-aa11-00306543ecac";
 		unique-guid = "17be25c9-336f-4a36-910e-05f1804d1951";

@@ -30,7 +30,7 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 	} else if (bp->block_size != 4096 || bp->blocks != BLOCK_DARWIN_LAST - BLOCK_DARWIN_FIRST + 1) {
 		why = "its blocks are not what they were";
 	} else if (bio->media->read_only) {
-		why = "UEFI gives it out read only";
+		print("ufs: darwin: UEFI reports it read only; the loader tries the write path anyway\n");
 	}
 	if (why != NULL) {
 		print("ufs: darwin: no write will be served: %s\n", why);

@@ -1430,6 +1430,25 @@ restore_var(void)
 	}
 }
 
+
+/* (a watcher from the start of this program: a boot that ends in a reset leaves the last few seconds of /private/var) */
+static void
+watch_var(void)
+{
+	char *argv[4];
+	pid_t pid;
+
+	argv[0] = (char *)in_image("/bin/var_store");
+	argv[1] = (char *)"watch";
+	argv[2] = (char *)"3";
+	argv[3] = NULL;
+	pid = fork();
+	if (pid == 0) {
+		execve(argv[0], argv, environ);
+		_exit(127);
+	}
+}
+
 /*
  * The wall clock, raised to what the volumes last knew. Without epoch= or a firmware clock the kernel starts the
  * calendar at its own build (drivers/iokit/build_date.h), which can be months behind; the volumes know better: the
@@ -2129,6 +2148,17 @@ run_command(char *line)
 		if (flash_root_mode && strcmp(argv[1], "/sbin/launchd.darwin") == 0) {
 			argv[1] = "/sbin/launchd";      /* the root is Darwin's own volume: its launchd is that */
 		}
+		if (strcmp(argv[1], "/sbin/launchd.darwin") == 0) {
+			mkdir("/private/var/log", 0755);
+			int log = open("/private/var/hakios-launchd.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+			if (log >= 0) {
+				printf("init: logging the real launchd to /private/var/hakios-launchd.log\n");
+				dup2(log, 1);
+				dup2(log, 2);
+				close(log);
+			}
+		}
+		printf("init: exec %s (flash_root_mode=%d)\n", argv[1], flash_root_mode);
 		execve(argv[1], argv + 1, envp);
 		err = errno;
 		if (saved >= 0) {
@@ -2376,9 +2406,12 @@ main(int argc, char **argv, char **envp)
 		}
 	}
 
-	show_system();
+	if (boot_arg("show_system") != NULL) {
+		show_system();
+	}
 	mount_writable();
 	restore_var();
+	watch_var();
 	reset_layout();
 	mg_cache_fresh();
 	clock_floor();
@@ -2400,6 +2433,7 @@ main(int argc, char **argv, char **envp)
 	configure_vnodes();
 	run_rc(in_image("/etc/rc"));
 	printf("\n=== init: done ===\n");
+	usleep(20000000);
 	reboot(RB_HALT);
 	return failures != 0;
 }

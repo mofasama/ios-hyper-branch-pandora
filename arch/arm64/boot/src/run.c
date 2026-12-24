@@ -86,6 +86,19 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	/* A resident image next to a payload ramdisk: two disks (which is which is decided where the device tree is written). */
 	uint64_t rd1_pa = 0, rd1_size = 0;
 
+	/* A second root image carried by the payload (flashboot.apfs, the RAM part of the boot):
+	 * put it where the USB/DSU path puts a resident root, so the code below makes it md0 and
+	 * the payload's ramdisk (the small /hakios image) md1. */
+	if (pi.resident_image != NULL) {
+		if (pi.resident_image_size > win_size || RESIDENT_RD_OFFSET + pi.resident_image_size > win_size) {
+			print("resident image: past the RAM given to the kernel (%x bytes): not started\n", win_size);
+			return 0;
+		}
+		memcpy((void *)(phys_base + RESIDENT_RD_OFFSET), pi.resident_image, pi.resident_image_size);
+		pi.resident_rd = pi.resident_image_size;
+		print("resident image %x bytes from the payload at pa %x\n", pi.resident_rd, phys_base + RESIDENT_RD_OFFSET);
+	}
+
 	if (pi.resident_rd != 0) {
 		/* (the payload's word for a root image already in memory, QEMU's: it lies inside the RAM given to the kernel, or the
 		 * kernel would be told of one past it -- and the USB commands that read and patch it would go there too) */
@@ -229,6 +242,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (ufs_requested >= 2) {
 		block_start();
 	}
+	flush_log();             /* early flush: what the loader said up to here, before a kernel that may never return */
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		kernel_mpidr = this_mpidr;
 	}
