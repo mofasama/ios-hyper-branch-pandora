@@ -2541,3 +2541,10 @@ Next steps (in order):
 - 69 实机：fastboot boot 成功，用户报告桌面仍卡，loader 正常返回。日志 /private/tmp/xnuefi-69-adb-log.txt。多段约 5 秒的窗口只有 10–16 FPS，GPU 等待平均约 40–54 ms/帧，驱动内亦有约 16–18 ms/帧。各镜像交互时序不同，不能用窗口统计直接比较补丁前后。下一轮优先核对 GPU 等待与频率、提交队列的关系。
 - 背屏探针：DSI1 CTRL=0x135，VIG2 此次采样源地址为 0，尺寸/stride 字段也不匹配 Pandora 572×904。未发 DCS 或写显存，未点亮。先核对当前 loader 的 DPU 管线交接，再做输出；不沿用 Popsicle 地址。
 - 按用户要求收尾停在 69 号 loader，未启动下一轮，未刷写分区。
+
+## Image 70 — 桌面卡顿采样
+
+- 使用 image69-baseline（4e8b2e01840129a9dcf7c9d5537a302e140bddd7）。Lima 实际编译树的两份 GPU 源码与归档逐字节匹配。镜像 69、原内核、EFI 配置和两份源文件已备份到 Lima 的 `~/uefi-work/image70-backup/`。
+- 从 69、70 成品解出的 cmdline 一致。Pandora 的 `gpu8_speed=9` 对应 726 MHz，初始 GPU 带宽投票用该 OPP 的 bus 5。`gpu8_gov` 未覆盖，默认开启。826 MHz 是未传 `gpu8_speed` 时的默认值。调频日志统计 GMU 已应答的投票档位，频率驻留按 governor 采样估算。
+- 延用提交活跃时的约五秒窗口。GPU 执行用硬件时间戳，Fence 分开统计完成等待及发生轮询后未完成的等待，显示项记录 GPU 提交端等待显示复制释放缓冲区。公平等待可能与 Fence 项重叠。提交时间从显示及公平等待结束后开始，包含缓存维护和 ring 提交。各项为跨请求累计时间，可重叠。governor 活跃时约五秒汇总，空闲仍沿用原有唤醒和超时。
+- 在原 Lima 构建环境编译打包成功，Mac 与 Lima 的 SHA-256 均为 `b18ca14e4a7e2dfaf9f0526325362a7d30346e27b958d39fe9396153952e926c`。Fastboot 确认 product=pandora，临时启动成功。等待 loader 返回并抓取日志后再决定最小行为修改。

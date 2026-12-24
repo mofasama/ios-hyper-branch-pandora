@@ -4031,7 +4031,8 @@ gov_wake_index(void)
 	}
 	return 9;
 }
-#define GOV_SAY_MS              30000
+#define GOV_IDLE_TIMEOUT_MS     30000
+#define GOV_SAY_MS              5000
 /*
  * (12-07) The frame's own time. By load alone the core stood at 422 MHz nearly always (a frame every 17-100 ms is 8-
  * 50 % of the time) while each frame took ~8 ms of the core there: 8 ms between a touch and the screen, half a 60 Hz
@@ -4039,7 +4040,7 @@ gov_wake_index(void)
  * (default 4 ms; 0 = by load alone, as before) -- up at once, down as before (after GOV_DOWN_LOOKS).
  */
 static TUNABLE(uint32_t, gpu_frame_us, "gpu8_frame_us", 4000);
-static uint32_t frame_raised;           /* looks that went higher for a frame's time than load would have (the 30 s line) */
+static uint32_t frame_raised;           /* looks that went higher for a frame's time than load would have (the governor summary) */
 
 static bool
 gov_to(uint32_t *now_at, uint32_t index, uint32_t *votes)
@@ -4073,7 +4074,7 @@ gov_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 			gov_resting = true;
 			__asm__ volatile ("dmb ish");
-			assert_wait_timeout((event_t)&gov_event, THREAD_UNINT, GOV_SAY_MS, NSEC_PER_MSEC);
+			assert_wait_timeout((event_t)&gov_event, THREAD_UNINT, GOV_IDLE_TIMEOUT_MS, NSEC_PER_MSEC);
 			if (gov_submissions != submitted) {
 				clear_wait(current_thread(), THREAD_AWAKENED);
 			}
@@ -4167,7 +4168,7 @@ gov_thread(__unused void *parameter, __unused wait_result_t result)
 		submitted = submitted_now;
 		absolutetime_to_nanoseconds(now - said, &ns);
 		if (ns >= GOV_SAY_MS * 1000000ull) {
-			char line[150] = "";
+			char line[166] = "";
 			size_t n = 0;
 
 			for (uint32_t i = 1; i < GPU_SPEEDS && i < GPU_SPEEDS_MAX && n < sizeof(line) - 1; i++) {
@@ -4175,8 +4176,9 @@ gov_thread(__unused void *parameter, __unused wait_result_t result)
 					n += (size_t)snprintf(line + n, sizeof(line) - n, " %u:%u", gpu_speeds[i].hz / 1000000, ms_at[i]);
 				}
 			}
-			say("gov: %llu s, worked %llu ms, %u votes, %u looks raised for a frame's time (%u us), guard %u; MHz:ms%s\n",
-			    ns / NSEC_PER_SEC, worked / 1000, votes, frame_raised, gpu_frame_us, guard, line);
+			say("gov: %llu s, worked %llu ms, %u votes, %u looks raised for a frame's time (%u us), guard %u, ack %u MHz\n",
+			    ns / NSEC_PER_SEC, worked / 1000, votes, frame_raised, gpu_frame_us, guard, gpu_speeds[at].hz / 1000000);
+			say("gov: ack MHz:ms%s\n", line);
 			frame_raised = 0;
 			bzero(ms_at, sizeof(ms_at));
 			worked = 0;

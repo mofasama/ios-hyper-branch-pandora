@@ -272,6 +272,9 @@ static struct {
 	uint32_t submissions, commands, buffers, surfaces, waits, over;
 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
 	uint64_t making;                        /* ... and the time it took to make the others */
+	uint64_t shownWaiting, submitTime, ringTime;
+	uint64_t fenceTimeoutTime;
+	uint32_t fenceTimeouts;
 	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
 } gGPUStat;
 
@@ -406,9 +409,10 @@ static bool
 gpuWait(uint32_t fence, uint64_t milliseconds)
 {
 	uint64_t began = mach_absolute_time(), patience;
+	bool waited = false;
 
 	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &patience);
-	for (bool waited = false;; waited = true) {
+	for (;; waited = true) {
 		if (hakios_gpu_done(fence)) {
 			if (waited) {
 				gGPUStat.waits++;
@@ -422,6 +426,10 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 		IOLockUnlock(gGPULock);
 		delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
 		IOLockLock(gGPULock);
+	}
+	if (waited) {
+		gGPUStat.fenceTimeouts++;
+		gGPUStat.fenceTimeoutTime += mach_absolute_time() - began;
 	}
 	/*
 	 * A wait of a second or more that came to nothing: the core has stopped answering. What it
@@ -1852,7 +1860,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	struct msm_gem_submit_cmd * cmds = NULL;
 	uint64_t addresses[GPU_SUBMIT_CMDS];
 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
-	uint64_t began, nanos, again;
+	uint64_t began, nanos, again, ringBegan, ringTime, submitEnd;
+	uint64_t shownBegan = 0;
 	IOReturn ret = kIOReturnBadArgument;
 
 	if (request->nr_cmds == 0 || request->nr_cmds > GPU_SUBMIT_CMDS || request->nr_bos == 0 || request->nr_bos > GPU_SUBMIT_BOS) {
@@ -1892,11 +1901,15 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			break;
 		}
 		if (waited == 0) {
-			gGPUStat.shownWaits++;
+			shownBegan = mach_absolute_time();
 		}
 		IOLockUnlock(gGPULock);
 		delay_for_interval(100, NSEC_PER_USEC);
 		IOLockLock(gGPULock);
+	}
+	if (shownBegan != 0) {
+		gGPUStat.shownWaits++;
+		gGPUStat.shownWaiting += mach_absolute_time() - shownBegan;
 	}
 	if (gGPUFairMs != 0 && fYields && fLastFence != 0 && !hakios_gpu_done(fLastFence)) {
 		uint64_t waited = mach_absolute_time();
@@ -2010,7 +2023,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		IOLockUnlock(gGPULock);
 		goto out;
 	}
+	ringBegan = mach_absolute_time();
 	request->fence = hakios_gpu_submit(addresses, words, count);
+	ringTime = mach_absolute_time() - ringBegan;
 	/*
 	 * The ring is full and the core is not reading it: it has stopped. With gpu_recover=1 it is
 	 * reset and given this submission again -- after a reset the ring is empty, so there is
@@ -2020,7 +2035,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	if (request->fence == 0 && !gGPUReported) {
 		gpuStopped("the ring is full");
 		if (!gGPUReported) {
+			ringBegan = mach_absolute_time();
 			request->fence = hakios_gpu_submit(addresses, words, count);
+			ringTime += mach_absolute_time() - ringBegan;
 		}
 	}
 	gpuOwnerNote(request->fence, proc_selfpid());
@@ -2074,13 +2091,16 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		IOLog("HakiosGPU: submission %u: %u command buffers, the first at %#llx, %u words\n", request->fence, count,
 		    count != 0 ? addresses[0] : 0ull, count != 0 ? words[0] : 0u);
 	}
-	/* every five seconds in which something was submitted: how much, and what it cost here */
+	/* Report completed work in the existing five-second submission window. */
+	submitEnd = mach_absolute_time();
+	gGPUStat.submitTime += submitEnd - began;
+	gGPUStat.ringTime += ringTime;
 	gGPUStat.submissions++;
 	gGPUStat.commands += count;
 	if (gGPUStat.since == 0) {
 		gGPUStat.since = began;
 	}
-	absolutetime_to_nanoseconds(mach_absolute_time() - gGPUStat.since, &nanos);
+	absolutetime_to_nanoseconds(submitEnd - gGPUStat.since, &nanos);
 	if (nanos >= 5 * NSEC_PER_SEC) {
 		uint64_t flushing, waiting, taking, worked;
 		uint32_t timed, by[7];
@@ -2089,6 +2109,19 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		absolutetime_to_nanoseconds(gGPUStat.waiting, &waiting);
 		absolutetime_to_nanoseconds(gGPUStat.taking, &taking);
 		hakios_gpu_worked(&worked, &timed, by);
+		uint64_t shown, submit, ring, timeouts, fair;
+
+		absolutetime_to_nanoseconds(gGPUStat.shownWaiting, &shown);
+		absolutetime_to_nanoseconds(gGPUStat.submitTime, &submit);
+		absolutetime_to_nanoseconds(gGPUStat.ringTime, &ring);
+		absolutetime_to_nanoseconds(gGPUStat.fenceTimeoutTime, &timeouts);
+		absolutetime_to_nanoseconds(gGPUFairWaited, &fair);
+		hakios_tl("gpu70: window_ms=%llu submits=%u gpu_jobs=%u gpu_us=%llu submit_us=%llu ring_us=%llu cache_us=%llu\n",
+		    nanos / NSEC_PER_MSEC, gGPUStat.submissions, timed, worked, submit / NSEC_PER_USEC,
+		    ring / NSEC_PER_USEC, flushing / NSEC_PER_USEC);
+		hakios_tl("gpu70: fence=%u/%llu timeout=%u/%llu display=%u/%llu fair=%llu/%llu (count/us)\n",
+		    gGPUStat.waits, waiting / NSEC_PER_USEC, gGPUStat.fenceTimeouts, timeouts / NSEC_PER_USEC,
+		    gGPUStat.shownWaits, shown / NSEC_PER_USEC, gGPUFairWaits, fair / NSEC_PER_USEC);
 		uint64_t making;
 
 		absolutetime_to_nanoseconds(gGPUStat.making, &making);

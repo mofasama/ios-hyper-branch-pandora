@@ -107,7 +107,7 @@ index a42d404..b0a1f1f 100644
  }
  
 diff --git a/bsd/dev/board/adreno_gen8.c b/bsd/dev/board/adreno_gen8.c
-index 04a0ff3..52b7e16 100644
+index 04a0ff3..a9e064b 100644
 --- a/bsd/dev/board/adreno_gen8.c
 +++ b/bsd/dev/board/adreno_gen8.c
 @@ -1132,7 +1132,7 @@ rpmh_resource(const char *name, uint16_t *levels, unsigned *level_count)
@@ -406,6 +406,55 @@ index 04a0ff3..52b7e16 100644
  	if (preempt_on) {
  		lck_mtx_lock(preempt_lock);
  	}
+@@ -3876,7 +4031,8 @@ gov_wake_index(void)
+ 	}
+ 	return 9;
+ }
+-#define GOV_SAY_MS              30000
++#define GOV_IDLE_TIMEOUT_MS     30000
++#define GOV_SAY_MS              5000
+ /*
+  * (12-07) The frame's own time. By load alone the core stood at 422 MHz nearly always (a frame every 17-100 ms is 8-
+  * 50 % of the time) while each frame took ~8 ms of the core there: 8 ms between a touch and the screen, half a 60 Hz
+@@ -3884,7 +4040,7 @@ gov_wake_index(void)
+  * (default 4 ms; 0 = by load alone, as before) -- up at once, down as before (after GOV_DOWN_LOOKS).
+  */
+ static TUNABLE(uint32_t, gpu_frame_us, "gpu8_frame_us", 4000);
+-static uint32_t frame_raised;           /* looks that went higher for a frame's time than load would have (the 30 s line) */
++static uint32_t frame_raised;           /* looks that went higher for a frame's time than load would have (the governor summary) */
+ 
+ static bool
+ gov_to(uint32_t *now_at, uint32_t index, uint32_t *votes)
+@@ -3918,7 +4074,7 @@ gov_thread(__unused void *parameter, __unused wait_result_t result)
+ 			}
+ 			gov_resting = true;
+ 			__asm__ volatile ("dmb ish");
+-			assert_wait_timeout((event_t)&gov_event, THREAD_UNINT, GOV_SAY_MS, NSEC_PER_MSEC);
++			assert_wait_timeout((event_t)&gov_event, THREAD_UNINT, GOV_IDLE_TIMEOUT_MS, NSEC_PER_MSEC);
+ 			if (gov_submissions != submitted) {
+ 				clear_wait(current_thread(), THREAD_AWAKENED);
+ 			}
+@@ -4012,7 +4168,7 @@ gov_thread(__unused void *parameter, __unused wait_result_t result)
+ 		submitted = submitted_now;
+ 		absolutetime_to_nanoseconds(now - said, &ns);
+ 		if (ns >= GOV_SAY_MS * 1000000ull) {
+-			char line[150] = "";
++			char line[166] = "";
+ 			size_t n = 0;
+ 
+ 			for (uint32_t i = 1; i < GPU_SPEEDS && i < GPU_SPEEDS_MAX && n < sizeof(line) - 1; i++) {
+@@ -4020,8 +4176,9 @@ gov_thread(__unused void *parameter, __unused wait_result_t result)
+ 					n += (size_t)snprintf(line + n, sizeof(line) - n, " %u:%u", gpu_speeds[i].hz / 1000000, ms_at[i]);
+ 				}
+ 			}
+-			say("gov: %llu s, worked %llu ms, %u votes, %u looks raised for a frame's time (%u us), guard %u; MHz:ms%s\n",
+-			    ns / NSEC_PER_SEC, worked / 1000, votes, frame_raised, gpu_frame_us, guard, line);
++			say("gov: %llu s, worked %llu ms, %u votes, %u looks raised for a frame's time (%u us), guard %u, ack %u MHz\n",
++			    ns / NSEC_PER_SEC, worked / 1000, votes, frame_raised, gpu_frame_us, guard, gpu_speeds[at].hz / 1000000);
++			say("gov: ack MHz:ms%s\n", line);
+ 			frame_raised = 0;
+ 			bzero(ms_at, sizeof(ms_at));
+ 			worked = 0;
 diff --git a/bsd/dev/board/adsp.c b/bsd/dev/board/adsp.c
 index 36db8c6..d69af25 100644
 --- a/bsd/dev/board/adsp.c
@@ -3129,7 +3178,7 @@ index 5848e96..21a14ff 100644
  	bool registered;
  	bool has_signal;
 diff --git a/iokit/Kernel/BoardGPU.cpp b/iokit/Kernel/BoardGPU.cpp
-index 79f2661..ec6ed4e 100644
+index 79f2661..6a0a5f3 100644
 --- a/iokit/Kernel/BoardGPU.cpp
 +++ b/iokit/Kernel/BoardGPU.cpp
 @@ -246,7 +246,7 @@ gpuRefusalSaid(void)
@@ -3141,7 +3190,17 @@ index 79f2661..ec6ed4e 100644
  #define GPU_ASK_AGAIN_US        200             /* while waiting for the core: how long between two looks at how far it is */
  #define GPU_PUSH_AGAIN_MS       16              /* a surface is pushed out of the cache again for a submission this long after the last (4 ms was 8 MB a submission, 2.4 GB/s on the home screen; 100 ms left a writer that does not say so stale for a tenth of a second, black or old blocks that flicker: one frame) */
  
-@@ -284,6 +284,12 @@ static struct {
+@@ -272,6 +272,9 @@ static struct {
+ 	uint32_t submissions, commands, buffers, surfaces, waits, over;
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
+ 	uint64_t making;                        /* ... and the time it took to make the others */
++	uint64_t shownWaiting, submitTime, ringTime;
++	uint64_t fenceTimeoutTime;
++	uint32_t fenceTimeouts;
+ 	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
+ } gGPUStat;
+ 
+@@ -284,6 +287,12 @@ static struct {
   */
  #define GPU_OWNERS              512
  #define GPU_BLAME_S             60
@@ -3154,7 +3213,7 @@ index 79f2661..ec6ed4e 100644
  static struct {
  	uint32_t fence;
  	int32_t pid;
-@@ -350,6 +356,20 @@ gpuBlame(int pid, uint32_t fence)
+@@ -350,6 +359,20 @@ gpuBlame(int pid, uint32_t fence)
  	if (gGPUGuiltyAt != 0) {
  		absolutetime_to_nanoseconds(now - gGPUGuiltyAt, &ns);
  	}
@@ -3175,6 +3234,116 @@ index 79f2661..ec6ed4e 100644
  	if (pid == gGPUGuiltyPid && gGPUGuiltyAt != 0 && ns < (uint64_t)GPU_BLAME_S * NSEC_PER_SEC) {
  		blameSay("HakiosGPU: hang blame v1: %s[%d] HUNG THE GPU AGAIN (submission %u, %llu s after the first): ENDED, so that "
  		    "the rest of the system keeps the GPU\n", name, pid, fence, ns / NSEC_PER_SEC);
+@@ -386,9 +409,10 @@ static bool
+ gpuWait(uint32_t fence, uint64_t milliseconds)
+ {
+ 	uint64_t began = mach_absolute_time(), patience;
++	bool waited = false;
+ 
+ 	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &patience);
+-	for (bool waited = false;; waited = true) {
++	for (;; waited = true) {
+ 		if (hakios_gpu_done(fence)) {
+ 			if (waited) {
+ 				gGPUStat.waits++;
+@@ -403,6 +427,10 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
+ 		delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
+ 		IOLockLock(gGPULock);
+ 	}
++	if (waited) {
++		gGPUStat.fenceTimeouts++;
++		gGPUStat.fenceTimeoutTime += mach_absolute_time() - began;
++	}
+ 	/*
+ 	 * A wait of a second or more that came to nothing: the core has stopped answering. What it
+ 	 * and its SMMU context say is put down, and then, with boot-arg gpu_recover=1, the core is
+@@ -1832,7 +1860,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
+ 	struct msm_gem_submit_cmd * cmds = NULL;
+ 	uint64_t addresses[GPU_SUBMIT_CMDS];
+ 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
+-	uint64_t began, nanos, again;
++	uint64_t began, nanos, again, ringBegan, ringTime, submitEnd;
++	uint64_t shownBegan = 0;
+ 	IOReturn ret = kIOReturnBadArgument;
+ 
+ 	if (request->nr_cmds == 0 || request->nr_cmds > GPU_SUBMIT_CMDS || request->nr_bos == 0 || request->nr_bos > GPU_SUBMIT_BOS) {
+@@ -1872,12 +1901,16 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
+ 			break;
+ 		}
+ 		if (waited == 0) {
+-			gGPUStat.shownWaits++;
++			shownBegan = mach_absolute_time();
+ 		}
+ 		IOLockUnlock(gGPULock);
+ 		delay_for_interval(100, NSEC_PER_USEC);
+ 		IOLockLock(gGPULock);
+ 	}
++	if (shownBegan != 0) {
++		gGPUStat.shownWaits++;
++		gGPUStat.shownWaiting += mach_absolute_time() - shownBegan;
++	}
+ 	if (gGPUFairMs != 0 && fYields && fLastFence != 0 && !hakios_gpu_done(fLastFence)) {
+ 		uint64_t waited = mach_absolute_time();
+ 
+@@ -1990,7 +2023,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
+ 		IOLockUnlock(gGPULock);
+ 		goto out;
+ 	}
++	ringBegan = mach_absolute_time();
+ 	request->fence = hakios_gpu_submit(addresses, words, count);
++	ringTime = mach_absolute_time() - ringBegan;
+ 	/*
+ 	 * The ring is full and the core is not reading it: it has stopped. With gpu_recover=1 it is
+ 	 * reset and given this submission again -- after a reset the ring is empty, so there is
+@@ -2000,7 +2035,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
+ 	if (request->fence == 0 && !gGPUReported) {
+ 		gpuStopped("the ring is full");
+ 		if (!gGPUReported) {
++			ringBegan = mach_absolute_time();
+ 			request->fence = hakios_gpu_submit(addresses, words, count);
++			ringTime += mach_absolute_time() - ringBegan;
+ 		}
+ 	}
+ 	gpuOwnerNote(request->fence, proc_selfpid());
+@@ -2054,13 +2091,16 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
+ 		IOLog("HakiosGPU: submission %u: %u command buffers, the first at %#llx, %u words\n", request->fence, count,
+ 		    count != 0 ? addresses[0] : 0ull, count != 0 ? words[0] : 0u);
+ 	}
+-	/* every five seconds in which something was submitted: how much, and what it cost here */
++	/* Report completed work in the existing five-second submission window. */
++	submitEnd = mach_absolute_time();
++	gGPUStat.submitTime += submitEnd - began;
++	gGPUStat.ringTime += ringTime;
+ 	gGPUStat.submissions++;
+ 	gGPUStat.commands += count;
+ 	if (gGPUStat.since == 0) {
+ 		gGPUStat.since = began;
+ 	}
+-	absolutetime_to_nanoseconds(mach_absolute_time() - gGPUStat.since, &nanos);
++	absolutetime_to_nanoseconds(submitEnd - gGPUStat.since, &nanos);
+ 	if (nanos >= 5 * NSEC_PER_SEC) {
+ 		uint64_t flushing, waiting, taking, worked;
+ 		uint32_t timed, by[7];
+@@ -2069,6 +2109,19 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
+ 		absolutetime_to_nanoseconds(gGPUStat.waiting, &waiting);
+ 		absolutetime_to_nanoseconds(gGPUStat.taking, &taking);
+ 		hakios_gpu_worked(&worked, &timed, by);
++		uint64_t shown, submit, ring, timeouts, fair;
++
++		absolutetime_to_nanoseconds(gGPUStat.shownWaiting, &shown);
++		absolutetime_to_nanoseconds(gGPUStat.submitTime, &submit);
++		absolutetime_to_nanoseconds(gGPUStat.ringTime, &ring);
++		absolutetime_to_nanoseconds(gGPUStat.fenceTimeoutTime, &timeouts);
++		absolutetime_to_nanoseconds(gGPUFairWaited, &fair);
++		hakios_tl("gpu70: window_ms=%llu submits=%u gpu_jobs=%u gpu_us=%llu submit_us=%llu ring_us=%llu cache_us=%llu\n",
++		    nanos / NSEC_PER_MSEC, gGPUStat.submissions, timed, worked, submit / NSEC_PER_USEC,
++		    ring / NSEC_PER_USEC, flushing / NSEC_PER_USEC);
++		hakios_tl("gpu70: fence=%u/%llu timeout=%u/%llu display=%u/%llu fair=%llu/%llu (count/us)\n",
++		    gGPUStat.waits, waiting / NSEC_PER_USEC, gGPUStat.fenceTimeouts, timeouts / NSEC_PER_USEC,
++		    gGPUStat.shownWaits, shown / NSEC_PER_USEC, gGPUFairWaits, fair / NSEC_PER_USEC);
+ 		uint64_t making;
+ 
+ 		absolutetime_to_nanoseconds(gGPUStat.making, &making);
 diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
 index 8b37620..9e26089 100644
 --- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
