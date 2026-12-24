@@ -2575,3 +2575,10 @@ Next steps (in order):
 - 70b 日志已保存（4,111,420 B）。SpringBoard 注入清单列了候选库，整次运行无 `hakios-island:` 初始化日志。Mac 确认两个 70b 候选 dylib 无签名，打包时漏过了正常 root 构建的 ad hoc 签名步骤，无法用 70b 评价图标减负是否执行。70b 后段仍多次 10–16 FPS，显示端等 GPU 约 42–61 ms/帧，驱动约 15–17 ms/帧。
 - 70c 用 image 70 的原始灵动岛 dylib，保留图标诊断减负，加入储存空间库，并按正常构建路径对两个新库做 ad hoc 签名。成品 SHA-256 为 `71e435953ccb47e783518e6ed6ec5f64209eb6fc3bc5f2d6f6c5b565ab2e2274`，Mac 和 Lima 校验一致。待临时启动确认药丸与储存空间页面。
 - 手机已回 HyperOS `OS4.0.10.0.XBLCNXM`，槽 `_a`。只读检查 `gsi_tool status` 返回 `normal`，当前无已安装 DSU，`/data` 可用 198 GiB。按上游预留空间规则，64 GB 或 128 GB 可进入候选范围。上游 Pandora 脚本仍将此支持标为实验，要求先验证 RAM 启动。现有系统仍从独立 `darwin` 分区启动，本轮未创建 DSU。
+
+### Pandora DSU 迁移
+
+- HyperOS 的现有 darwin APFS 容器与工作区 system27.apfs 的 SHA-256 完全一致，大小 5,247,262,720 B，SHA-256 为 02eebe414b9c39f83dd2acd728ee2573010713f4f3688f51584fdebb83b8e5d9。用该镜像创建独立 64 GB DSU，保留原 darwin 分区。
+- Mac 安装脚本适配 Pandora 显式开关与文件大小读取。Lima 中 Install 组 6 项通过。完整的上游 updater 测试依赖 Popsicle 板文件，当前分支没有该文件。
+- 70c DSU 验证镜像使用 root_apfs=ufs_dsu、ufs_write=0、var_store=0，SHA-256 为 f595f9f8509374286a0f0126310930eb1b21cbd9c73db9793ce0936805ecbc72。首次仅验证从 DSU 引导，原系统分区及 DSU 中的数据区均不作为写入目标。
+- 上游 AdrenoMetal bfb49d4 与 metal2vulkan 13d88d6e 在独立目录编译并链接为 HakiosMetal。候选镜像 SHA-256 为 9678e38732e9eda7632eb4e933bae35eb27a3d811e127db8a86c2d7d5ab984a0，APFS 逐文件对比确认只换了签名后的 HakiosMetal 模块。源码见 feat/pandora-upstream-metal。
