@@ -2548,3 +2548,17 @@ Next steps (in order):
 - 从 69、70 成品解出的 cmdline 一致。Pandora 的 `gpu8_speed=9` 对应 726 MHz，初始 GPU 带宽投票用该 OPP 的 bus 5。`gpu8_gov` 未覆盖，默认开启。826 MHz 是未传 `gpu8_speed` 时的默认值。调频日志统计 GMU 已应答的投票档位，频率驻留按 governor 采样估算。
 - 延用提交活跃时的约五秒窗口。GPU 执行用硬件时间戳，Fence 分开统计完成等待及发生轮询后未完成的等待，显示项记录 GPU 提交端等待显示复制释放缓冲区。公平等待可能与 Fence 项重叠。提交时间从显示及公平等待结束后开始，包含缓存维护和 ring 提交。各项为跨请求累计时间，可重叠。governor 活跃时约五秒汇总，空闲仍沿用原有唤醒和超时。
 - 在原 Lima 构建环境编译打包成功，Mac 与 Lima 的 SHA-256 均为 `b18ca14e4a7e2dfaf9f0526325362a7d30346e27b958d39fe9396153952e926c`。Fastboot 确认 product=pandora，临时启动成功。等待 loader 返回并抓取日志后再决定最小行为修改。
+
+### Image 70 实机结果和上游对照
+
+- 日志 `artifacts/image70/xnuefi-70-adb-log.txt`（3,442,025 B）。用户报告桌面仍卡、偶发渲染黑块、首次开机时灵动岛药丸短暂成方块。loader 自动返回。
+- GMU 确认初始 726 MHz，bus 5（8,171,875 KB/s）。活跃窗口的 governor 约 4.9 秒驻留在 726 MHz，空闲回到 222 MHz，观察期 guard 为 0。两段 10 FPS 窗口每约 5.1 秒只有 62 次提交，GPU 执行约 409–415 ms，Fence 合计约 814–822 ms，提交路径合计约 1.3–1.5 ms，显示缓冲区等待为零。帧缓冲平均每帧等 GPU 约 7.7–7.9 ms。窗口里有图标生成和后台 CPU 活动。GPU 统计未见恢复或 Fence 超时，黑块尚未定位。
+- 相同窗口中 `iconservicesagent` 在运行，原诊断钩子为日志额外重绘并读取图标像素。候选修改只在 `icon_trace=1` 时启用这些纯诊断钩子和像素统计，保留符号回退与图标缓存行为。该修改移除已定位的诊断开销，整体帧率收益待真机确认。
+- 从上游 [0d349c3](https://github.com/melvincarroz/ios-hyper/commit/0d349c3ffd359b0ffee063f9adaa089a8a6215af) 移植药丸层级和可见性逻辑。药丸位于最低的 aperture 窗口下方，繁忙时隐藏，仅跟随可见的空闲布局。两个候选 dylib 都已用原 Lima 工具链编译，Mac 和 Lima 的 SHA-256 一致。
+
+### 上游功能范围
+
+- [上游功能表](https://github.com/melvincarroz/ios-hyper/blob/main/README.zh.md) 的实测机型为 17 Pro Max（Popsicle）。[Pandora 板级提交](https://github.com/melvincarroz/ios-hyper/commit/f0ae09d7508d6ab8d7edbb0ae08307665c12dda1) 提供主屏、按键、GPU 和板型选择起点，板包标注尚未实机验证。
+- Pandora 已有主屏、触摸、Metal → Vulkan、Wi‑Fi、蓝牙、LTE 和基础扬声器及麦克风。图形需要继续验证桌面帧率、黑块和零拷贝扫描输出。5 GHz 80 MHz、蓝牙音乐、5G、短信和热点需要逐项验收。VoLTE 下行暂缓，背屏只保留既有探针。
+- 振动在当前镜像通过 `no_haptics=1` 暂关，以维持已验证的待机响铃。手电筒、相机、面容、传感器和 GPS 需按 Pandora 的器件、配置与实际功能分别验证。低电量功能涉及调频，当前轮次暂缓。
+- 四项启动菜单与实体键可沿现有 loader 做 RAM 测试。完整的无电脑冷启动还需要持久启动入口和单独验证 HyperOS 回退，当前只允许临时启动。

@@ -11,7 +11,7 @@
  * Here every stage of a graphic icon's drawing is logged with its size, time and how much of it is covered: the
  * generation of a request (agent), the image cache, the symbol (ISGraphicSymbolResource, IFSymbol), the tile
  * (ISContinuousRoundedRect, ISShapeCompositorResource), the compositor (ISCompositor), and every placeholder made.
- * Lines on /dev/console: "hakios-iconagent: PROCESS ...".
+ * With icon_trace=1, lines on /dev/console: "hakios-iconagent: PROCESS ...".
  */
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -21,12 +21,15 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 /* IconFoundation's IFImage initializer, declared for ARC */
 @protocol HKIFImageInit
 - (id)initWithCGImage:(CGImageRef)image scale:(CGFloat)scale;
 @end
+
+static BOOL icon_trace;
 
 static void
 say(const char *format, ...)
@@ -322,21 +325,23 @@ draw_tile(id self, CGSize size, CGFloat scale)
 	 * crashed on the freed IFImage right after each icon drawn here) */
 	id out = [(id<HKIFImageInit>)[objc_getClass("IFImage") alloc] initWithCGImage:cg scale:scale];
 	CGImageRelease(cg);
-	say("graphic symbol %s: CoreUI drew nothing at %.0f; drawn here (%s): %s", name.UTF8String, size.width,
-	    symbol != nil ? "tile and symbol" : "TILE ONLY, no symbol", looks(out).UTF8String);
+	if (icon_trace) {
+		say("graphic symbol %s: CoreUI drew nothing at %.0f; drawn here (%s): %s", name.UTF8String, size.width,
+		    symbol != nil ? "tile and symbol" : "TILE ONLY, no symbol", looks(out).UTF8String);
+	}
 	return out;
 }
 
 static id
 stage(int k, id self, SEL sel, CGSize size, CGFloat scale)
 {
-	CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+	CFAbsoluteTime t0 = icon_trace ? CFAbsoluteTimeGetCurrent() : 0;
 	id image = ((id (*)(id, SEL, CGSize, CGFloat))stage_orig[k])(self, sel, size, scale);
 	if (k == 0 && image == nil && size.width > 0) {
 		image = draw_tile(self, size, scale);
 	}
-	double ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000;
-	if (size.width <= 64) {
+	if (icon_trace && size.width <= 64) {
+		double ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000;
 		NSString *extra = @"";
 		if (k == 0) {
 			extra = [NSString stringWithFormat:@" symbol %@", call_id(self, "symbolName")];
@@ -554,12 +559,20 @@ hakios_iconagent_init(void)
 		empty_icon_store_once();
 		music_icon_hooks();
 	}
+	char args[1024] = "";
+	size_t length = sizeof(args);
+	icon_trace = sysctlbyname("kern.bootargs", args, &length, NULL, 0) == 0 &&
+	    strstr(args, "icon_trace=1") != NULL;
 	char got[200] = "";
-	for (int k = 0; k < STAGES; k++) {
+	int stages = icon_trace ? STAGES : 1;
+	for (int k = 0; k < stages; k++) {
 		if (replace(objc_getClass(stage_class[k]), sel_registerName("imageForSize:scale:"), stage_mine[k], &stage_orig[k], NO)) {
 			strlcat(got, stage_class[k], sizeof(got));
 			strlcat(got, " ", sizeof(got));
 		}
+	}
+	if (!icon_trace) {
+		return;
 	}
 	BOOL gen = replace(objc_getClass("ISGenerationRequest"), sel_registerName("generateImageReturningRecordIdentifiers:"),
 	    (IMP)my_generate, &orig_generate, NO);
